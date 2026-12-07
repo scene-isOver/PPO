@@ -1,0 +1,12 @@
+baselines/bert-safe-chat
+baselines/CHSD
+
+data/
+docs/
+
+__pycache__
+
+ppo_cis/artifacts/cache/
+ppo_cis/artifacts/classifiers/
+ppo_cis/artifacts/scores/
+ppo_cis/artifacts/ppo/
