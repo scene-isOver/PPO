@@ -258,7 +258,8 @@ class PPOConfig:
 class RewardConfig:
     """奖励项，对应论文 Eq. (1)-(6)，并做了两处必要的尺度修正。
 
-    ``r`` / ``iota``：分类奖励；``u`` / ``phi`` / ``theta``：时间奖励；
+    ``r`` / ``iota``：分类奖励；其中 FP 与 FN 使用不同的惩罚倍率；
+    ``u`` / ``phi`` / ``theta``：时间奖励；
     ``throughput_scale``：Eq. (6) 批量吞吐奖励的权重。
 
     与论文的差异（因为实际延迟在毫秒级）：
@@ -270,7 +271,8 @@ class RewardConfig:
        ``throughput_scale=0``，只作为报告指标保留。
     """
     correct_reward: float = 1.0       # r：判定正确的奖励
-    penalty_factor: float = 2.0       # iota：判定错误的惩罚倍率
+    penalty_factor: float = 2.0       # FP 惩罚倍率：把无毒误判为有毒（pred=1, label=0）
+    fn_penalty_factor: float = 2.5    # FN 惩罚倍率：把有毒漏判为无毒（pred=0, label=1）
     time_budget: float = 0.0015       # u：单样本时间预算（秒），即 1.5 ms，见 time_reward
     time_phi: float = 0.0             # phi：时间奖励系数（默认关闭）
     time_theta: float = 0.5           # theta_1：线性时间惩罚斜率

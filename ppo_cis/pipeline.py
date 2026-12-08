@@ -359,12 +359,17 @@ class PPOEnv:
         return mask
 
     # ------------------------------------------------------------- 奖励 ----
-    # 终止奖励 = 分类奖励（对 +r，错 -iota*r）+ 本条样本的时间惩罚（-theta*t/u）
+    # 终止奖励 = 分类奖励（判对 +r；FN、FP 分别按各自倍率惩罚）+ 本条样本的时间惩罚（-theta*t/u）
     def _terminal_reward(self, i: int, pred: int) -> float:
         label = int(self.cur_labels[i])
         r = self.cfg.correct_reward
-        # 分类奖励：判对 +r，判错 -iota*r（iota = penalty_factor）
-        cls_reward = r if pred == label else -self.cfg.penalty_factor * r
+        # 分类奖励：判对 +r；FN（漏报）与 FP（误报）使用不同的惩罚倍率。
+        if pred == label:
+            cls_reward = r
+        elif pred == 0 and label == 1:       # FN：真有毒判成无毒
+            cls_reward = -self.cfg.fn_penalty_factor * r
+        else:                               # FP：真无毒判成有毒
+            cls_reward = -self.cfg.penalty_factor * r
         # 时间惩罚：调用越多、延迟越大，这一项越负（秒）
         penalty = time_reward(float(self.elapsed[i]), self.cfg)
         # 拆项存下来，供训练日志区分“判断变准”和“调用变少”带来的奖励变化。
