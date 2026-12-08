@@ -33,13 +33,19 @@ class ActorCritic(nn.Module):
     def __init__(self, state_dim: int, action_dim: int, hidden_dim: int = 64,
                  num_classes: int = 2):
         super().__init__()
-        # 策略主干：state_dim -> hidden_dim，仅用于 actor 和辅助头
-        self.policy_body = nn.Sequential(nn.Linear(state_dim, hidden_dim), nn.Tanh())
+        # 策略主干：两层 MLP（state_dim -> H -> H），让策略能组合多个模型的
+        # 概率与阶段信息，而不是只做一层线性变换后直接输出动作。
+        self.policy_body = nn.Sequential(
+            nn.Linear(state_dim, hidden_dim), nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim), nn.Tanh(),
+        )
         # actor 输出每个动作的 logits，形状 (B, action_dim)
         self.policy_head = nn.Linear(hidden_dim, action_dim)
-        # critic 独立一路：直接吃原始状态，输出标量状态价值 (B,)
+        # critic 独立一路：同样用两层 MLP 拟合状态价值 (B,)
         self.critic = nn.Sequential(
-            nn.Linear(state_dim, hidden_dim), nn.Tanh(), nn.Linear(hidden_dim, 1),
+            nn.Linear(state_dim, hidden_dim), nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim), nn.Tanh(),
+            nn.Linear(hidden_dim, 1),
         )
         # 辅助分类头：接在策略主干的 hidden 上，只在训练时用真实标签监督
         self.aux_head = nn.Linear(hidden_dim, num_classes)
