@@ -13,22 +13,51 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 
 
 # ===================== 指标计算 =====================
-# 全项目唯一的指标入口：传入 0/1 预测和标签，返回 Acc / Prec / Rec / F1 / FNR / FPR。
-# 单分类器、PPO-CIS、各静态基线的准确率都最终走这里，保证口径一致。
+# 全项目唯一的指标入口：同时给出 COLD 论文的四种口径（Acc / Macro / 有毒类 / 无毒类）。
+# 单分类器、PPO-CIS、各静态基线的指标都最终走这里，保证口径一致。
 def compute_metrics(preds, labels) -> Dict[str, float]:
     # 统一转成 int 数组，避免 list / numpy 标量 / torch 张量混用时比较出错。
     preds = np.asarray(preds).astype(int)
     labels = np.asarray(labels).astype(int)
+
+    # 单类 P / R / F1：pos_label 指定把哪一类当作正类，0 和 1 各算一遍。
+    def _prf(pos: int):
+        return (
+            float(precision_score(labels, preds, pos_label=pos, zero_division=0)),
+            float(recall_score(labels, preds, pos_label=pos, zero_division=0)),
+            float(f1_score(labels, preds, pos_label=pos, zero_division=0)),
+        )
+
+    # 标签 1 = 有毒（offensive），标签 0 = 无毒（non-offensive）。
+    off_p, off_r, off_f1 = _prf(1)
+    non_p, non_r, non_f1 = _prf(0)
+
+    # 混淆矩阵计数：TP/FP/FN/TN 直接由预测和标签逐元素比较得到。
+    tp = int(((preds == 1) & (labels == 1)).sum())
+    fp = int(((preds == 1) & (labels == 0)).sum())
+    fn = int(((preds == 0) & (labels == 1)).sum())
+    tn = int(((preds == 0) & (labels == 0)).sum())
+
     return {
         "accuracy": float(accuracy_score(labels, preds)),
-        # binary 口径：标签 1 为正类（toxic）；zero_division=0 避免分母为 0 时报错。
-        "precision": float(precision_score(labels, preds, average="binary", zero_division=0)),
-        "recall": float(recall_score(labels, preds, average="binary", zero_division=0)),
-        "f1": float(f1_score(labels, preds, average="binary", zero_division=0)),
+        # 有毒类指标：precision / recall / f1 三个旧字段保持原含义，兼容已有报告和画图脚本。
+        "precision": off_p,
+        "recall": off_r,
+        "f1": off_f1,
+        # Macro：两类指标各自计算后取算术平均，不会被类别不平衡带偏。
+        "macro_precision": float(precision_score(labels, preds, average="macro", zero_division=0)),
+        "macro_recall": float(recall_score(labels, preds, average="macro", zero_division=0)),
+        "macro_f1": float(f1_score(labels, preds, average="macro", zero_division=0)),
+        # 无毒类指标：单独算，便于和论文的 Non-Offensive 列对照。
+        "non_precision": non_p,
+        "non_recall": non_r,
+        "non_f1": non_f1,
         # FNR = 漏报率：真阳被误判为 0 的比例；分母 max(...,1) 防止无正类时除零。
-        "fnr": float(((preds == 0) & (labels == 1)).sum() / max((labels == 1).sum(), 1)),
+        "fnr": float(fn / max(int((labels == 1).sum()), 1)),
         # FPR = 误报率：真阴被误判为 1 的比例；同样做除零保护。
-        "fpr": float(((preds == 1) & (labels == 0)).sum() / max((labels == 0).sum(), 1)),
+        "fpr": float(fp / max(int((labels == 0).sum()), 1)),
+        # 混淆矩阵原始计数：训练日志里的验证集诊断会直接打印这四个数。
+        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
     }
 
 

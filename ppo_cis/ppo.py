@@ -14,7 +14,7 @@ is how the cross-entropy loss requested for this experiment enters the RL loop.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -175,9 +175,26 @@ def collect_rollout(env, policy: ActorCritic, device: torch.device,
         "episode_reward": float(rewards_t[stack(valid_list)].sum()),
         "avg_calls": float(env.calls.float().mean()),
         "throughput_psi": float(psi),
-        # 完全没有升级到第二阶段的样本比例：衡量策略“该不该跳”的行为
+        # 完全没有升级到第二阶段的样本比例 = Stage 1 提前退出率
         "no_escalate_rate": float((env.stage == 1).float().mean()),
+        # 升级到第二阶段的样本比例
+        "escalate_rate": float((env.stage == 2).float().mean()),
+        # Stage 1 / Stage 2 各自的平均调用次数
+        "stage1_calls": float(env.stage1_calls.float().mean()),
+        "stage2_calls": float(env.stage2_calls.float().mean()),
+        # 奖励拆分：分类奖励（对 +r / 错 -iota*r）与时间惩罚，按样本取均值
+        "cls_reward": float(env.cls_reward.mean()),
+        "time_penalty": float(env.time_penalty.mean()),
     }
+
+    # 动作分布直方图：只统计真正执行过的动作，换算成占比，便于看出策略偏好。
+    actions_t = stack(action_list)                 # (T, N)
+    valid_t = stack(valid_list)                    # (T, N)
+    action_counts = torch.bincount(actions_t[valid_t].long(),
+                                   minlength=env.action_dim).float()
+    total_actions = max(float(action_counts.sum()), 1.0)
+    for k in range(env.action_dim):
+        stats[f"action_{k}"] = float(action_counts[k]) / total_actions
     return Rollout(
         obs=stack(obs_list),
         masks=stack(mask_list),
@@ -242,6 +259,13 @@ def ppo_update(policy: ActorCritic, optimizer: torch.optim.Optimizer,
     # 优势标准化：减均值除标准差，加 1e-8 防止除零
     advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
+    # explained variance：critic 对回报的解释程度，越接近 1 说明价值函数越准；
+    # 用更新前的旧价值计算，避免被本次更新“污染”。
+    old_values = rollout.values[valid]
+    return_var = float(returns.var().item()) if returns.numel() > 1 else 0.0
+    explained_var = (1.0 - float((returns - old_values).var().item()) / (return_var + 1e-8)
+                     if return_var > 0 else 0.0)
+
     stats: Dict[str, float] = {}
     # 对同一批数据重复 update_epochs 轮；stats 每轮覆盖，最终返回最后一轮的值
     for _ in range(cfg.update_epochs):
@@ -269,9 +293,13 @@ def ppo_update(policy: ActorCritic, optimizer: torch.optim.Optimizer,
 
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        # 按全局梯度范数裁剪，防止 PPO 单步更新过大
-        nn.utils.clip_grad_norm_(policy.parameters(), cfg.max_grad_norm)
+        # 按全局梯度范数裁剪，防止 PPO 单步更新过大；返回值是裁剪前的梯度范数。
+        grad_norm = float(nn.utils.clip_grad_norm_(policy.parameters(), cfg.max_grad_norm))
         optimizer.step()
+
+        # approx_kl：新旧策略的近似 KL，衡量这次更新把策略推了多远；
+        # 用 (ratio - 1) - log(ratio) 这个低方差估计，ratio=1 时为 0。
+        approx_kl = float(((ratio - 1.0) - torch.log(ratio.clamp(min=1e-8))).mean().item())
 
         # clip_fraction：被裁剪（|ratio-1| > eps）的样本占比，用于监控更新幅度
         stats = {
@@ -282,6 +310,9 @@ def ppo_update(policy: ActorCritic, optimizer: torch.optim.Optimizer,
             "aux_ce": float(aux_loss.item()),
             "clip_fraction": float(
                 (torch.abs(ratio - 1.0) > cfg.clip).float().mean().item()),
+            "approx_kl": approx_kl,
+            "explained_var": explained_var,
+            "grad_norm": grad_norm,
         }
     return stats
 
@@ -290,6 +321,7 @@ def ppo_update(policy: ActorCritic, optimizer: torch.optim.Optimizer,
 # 每个 epoch 打乱样本 → 切 batch → 采样轨迹 → PPO 更新，最后汇总并打印每轮统计。
 def train_ppo(env, cfg: PPOConfig, device: torch.device, reward_cfg: RewardConfig,
               log=print, val_env=None, val_metric: str = "reward",
+              action_labels: Optional[Sequence[str]] = None,
               ) -> Tuple[ActorCritic, List[Dict[str, float]]]:
     """训练主循环。
 
@@ -301,43 +333,58 @@ def train_ppo(env, cfg: PPOConfig, device: torch.device, reward_cfg: RewardConfi
     optimizer = torch.optim.Adam(policy.parameters(), lr=cfg.lr)
 
     n_samples = env.probs.shape[0]
+    n_batches = (n_samples + cfg.batch_size - 1) // cfg.batch_size
     history: List[Dict[str, float]] = []
     best_score, best_state, best_epoch = float("-inf"), None, 0
     for epoch in range(cfg.epochs):
         # 每轮重新打乱样本，再按 batch_size 切块
         perm = torch.randperm(n_samples)
         batch_stats: List[Dict[str, float]] = []
-        for start in range(0, n_samples, cfg.batch_size):
+        for batch_idx, start in enumerate(range(0, n_samples, cfg.batch_size), start=1):
             indices = perm[start:start + cfg.batch_size]
             env.reset(indices)               # 把环境限定到当前 batch
             rollout = collect_rollout(env, policy, device, reward_cfg,
                                       explore_decide=cfg.explore_decide)
             stats = ppo_update(policy, optimizer, rollout, cfg)
-            # 并入 rollout 的整批统计和本 batch 的训练准确率
-            stats["avg_calls"] = rollout.stats["avg_calls"]
-            stats["episode_reward"] = rollout.stats["episode_reward"]
-            stats["no_escalate_rate"] = rollout.stats["no_escalate_rate"]
+            # 并入 rollout 的整批统计（动作分布、阶段调用、奖励拆分）和训练准确率
+            stats.update(rollout.stats)
             stats["train_accuracy"] = float(
                 (env.pred == env.cur_labels).float().mean().item())
             batch_stats.append(stats)
 
-        # 对本轮所有 batch 的指标取均值
-        keys = ("loss", "policy_loss", "value_loss", "entropy", "aux_ce",
-                "clip_fraction", "avg_calls", "episode_reward", "train_accuracy",
-                "no_escalate_rate")
+            # 每 10 个 batch 打一行，观察一轮内部是否稳定；最后一个 batch 也打。
+            if batch_idx % 10 == 0 or batch_idx == n_batches:
+                log("  epoch {}/{} batch {}/{}: reward={:.1f} acc={:.4f} "
+                    "calls={:.2f} s1={:.2f} s2={:.2f} exit={:.3f} esc={:.3f} "
+                    "clsR={:.3f} timeP={:.3f} H={:.3f} KL={:.5f} EV={:.3f} grad={:.2f}".format(
+                        epoch + 1, cfg.epochs, batch_idx, n_batches,
+                        stats["episode_reward"], stats["train_accuracy"],
+                        stats["avg_calls"], stats["stage1_calls"],
+                        stats["stage2_calls"], stats["no_escalate_rate"],
+                        stats["escalate_rate"], stats["cls_reward"],
+                        stats["time_penalty"], stats["entropy"],
+                        stats["approx_kl"], stats["explained_var"],
+                        stats["grad_norm"]))
+
+        # 对本轮所有 batch 的指标逐项取均值（键来自 rollout / PPO 更新，动态汇总）
+        keys = tuple(batch_stats[0].keys())
         epoch_stats = {
             key: float(sum(s[key] for s in batch_stats) / len(batch_stats))
             for key in keys
         }
         epoch_stats["epoch"] = epoch + 1
 
-        # 验证集评估：按 val_metric 选择 epoch，同时记录 acc / f1 / 吞吐。
+        # 验证集评估：按 val_metric 选择 epoch，同时记录 acc / f1 / 混淆矩阵。
         if val_env is not None:
             val_metrics = evaluate_policy(policy, val_env, device)
             epoch_stats["val_reward"] = val_metrics["mean_reward"]
             epoch_stats["val_accuracy"] = val_metrics["accuracy"]
             epoch_stats["val_f1"] = val_metrics["f1"]
+            epoch_stats["val_macro_f1"] = val_metrics["macro_f1"]
             epoch_stats["val_throughput"] = val_metrics["throughput"]
+            # 验证集混淆矩阵：TP/FP/FN/TN 直接写进每轮记录。
+            for name in ("tp", "fp", "fn", "tn"):
+                epoch_stats[f"val_{name}"] = float(val_metrics[name])
             if val_metric == "f1":
                 score = val_metrics["f1"]
             elif val_metric == "accuracy":
@@ -353,17 +400,35 @@ def train_ppo(env, cfg: PPOConfig, device: torch.device, reward_cfg: RewardConfi
 
         history.append(epoch_stats)
         log("PPO epoch {}/{}: reward={:.2f} acc={:.4f} calls={:.2f} "
-            "noesc={:.3f} loss={:.4f} pi={:.4f} v={:.4f} H={:.3f} auxCE={:.4f}".format(
+            "s1={:.2f} s2={:.2f} exit={:.3f} esc={:.3f} "
+            "clsR={:.3f} timeP={:.3f} loss={:.4f} pi={:.4f} v={:.4f} "
+            "H={:.3f} auxCE={:.4f} KL={:.5f} EV={:.3f} grad={:.2f}".format(
                 epoch + 1, cfg.epochs, epoch_stats["episode_reward"],
                 epoch_stats["train_accuracy"], epoch_stats["avg_calls"],
-                epoch_stats["no_escalate_rate"],
+                epoch_stats["stage1_calls"], epoch_stats["stage2_calls"],
+                epoch_stats["no_escalate_rate"], epoch_stats["escalate_rate"],
+                epoch_stats["cls_reward"], epoch_stats["time_penalty"],
                 epoch_stats["loss"], epoch_stats["policy_loss"],
                 epoch_stats["value_loss"], epoch_stats["entropy"],
-                epoch_stats["aux_ce"])
-            + ("  val_acc={:.4f} val_f1={:.4f} val_reward={:.3f} val_thr={:.0f}".format(
-                epoch_stats["val_accuracy"], epoch_stats["val_f1"],
-                epoch_stats["val_reward"], epoch_stats["val_throughput"])
-               if val_env is not None else ""))
+                epoch_stats["aux_ce"], epoch_stats["approx_kl"],
+                epoch_stats["explained_var"], epoch_stats["grad_norm"]))
+        # 动作分布直方图：百分比形式打印，直接看策略偏好哪个模型/动作。
+        names = (list(action_labels) if action_labels is not None
+                 else [f"act{k}" for k in range(env.K)]
+                 + ["decide_toxic", "decide_nontoxic"])
+        names = (names + [f"act{k}" for k in range(len(names), env.action_dim)])
+        act_hist = " ".join(
+            f"{names[k]}={epoch_stats.get(f'action_{k}', 0.0) * 100:.1f}%"
+            for k in range(env.action_dim))
+        log(f"  action distribution: {act_hist}")
+        if val_env is not None:
+            log("  val: acc={:.4f} f1={:.4f} macroF1={:.4f} reward={:.3f} thr={:.0f} "
+                "TP={:.0f} FP={:.0f} FN={:.0f} TN={:.0f}".format(
+                    epoch_stats["val_accuracy"], epoch_stats["val_f1"],
+                    epoch_stats["val_macro_f1"], epoch_stats["val_reward"],
+                    epoch_stats["val_throughput"], epoch_stats["val_tp"],
+                    epoch_stats["val_fp"], epoch_stats["val_fn"],
+                    epoch_stats["val_tn"]))
 
     if best_state is not None:
         policy.load_state_dict(best_state)

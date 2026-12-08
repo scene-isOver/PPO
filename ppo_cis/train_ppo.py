@@ -33,25 +33,38 @@ from .ppo import evaluate_policy, train_ppo
 from .plot_results import make_plots
 from .utils import get_device, load_json, save_json
 
-METHOD_COLUMNS = ["accuracy", "precision", "recall", "f1",
-                  "avg_classifiers", "avg_latency_ms", "throughput"]
+# 与 COLD 论文对齐：整体 Acc + Macro + 有毒类（Off）+ 无毒类（Non），再加效率三列。
+# 其中 precision / recall / f1 三个旧字段仍然表示“有毒类”，保持与画图、阈值脚本兼容。
+METHOD_COLUMNS = [
+    "accuracy",
+    "macro_precision", "macro_recall", "macro_f1",
+    "precision", "recall", "f1",
+    "non_precision", "non_recall", "non_f1",
+    "avg_classifiers", "avg_latency_ms", "throughput",
+]
 
 
-# 打印对比表：方法 / Acc / Prec / Rec / F1 / 调用数 / 延迟 / 吞吐。
+# 打印对比表：Acc / Macro / Off / Non / 调用数 / 延迟 / 吞吐。
 # 终端宽度不够时数字会折行，完整表格见 ppo_cis_results.md。
 def print_table(results: Dict[str, Dict[str, float]]) -> None:
     # 固定各列宽度让数字对齐，与方法名长短无关。
-    header = "{:<24s}{:>9s}{:>9s}{:>9s}{:>9s}{:>8s}{:>12s}{:>12s}".format(
-        "Method", "Acc", "Prec", "Rec", "F1", "Calls", "Lat(ms)", "Throughput")
+    header = ("{:<22s}{:>8s}{:>8s}{:>8s}{:>8s}{:>7s}{:>7s}{:>7s}"
+              "{:>8s}{:>8s}{:>8s}{:>7s}{:>10s}{:>11s}").format(
+        "Method", "Acc", "MacP", "MacR", "MacF1", "OffP", "OffR", "OffF1",
+        "NonP", "NonR", "NonF1", "Calls", "Lat(ms)", "Thr")
     print(header)
     print("-" * len(header))
     # 每个方法一行；Calls 是平均调用分类器数，Lat 是平均延迟，缺失字段用 0 兜底。
     for name, metrics in results.items():
-        print("{:<24s}{:>9.4f}{:>9.4f}{:>9.4f}{:>9.4f}{:>8.2f}{:>12.2f}{:>12.1f}".format(
-            name, metrics.get("accuracy", 0), metrics.get("precision", 0),
+        print(("{:<22s}{:>8.4f}{:>8.4f}{:>8.4f}{:>8.4f}{:>7.4f}{:>7.4f}{:>7.4f}"
+               "{:>8.4f}{:>8.4f}{:>8.4f}{:>7.2f}{:>10.2f}{:>11.1f}").format(
+            name, metrics.get("accuracy", 0),
+            metrics.get("macro_precision", 0), metrics.get("macro_recall", 0),
+            metrics.get("macro_f1", 0), metrics.get("precision", 0),
             metrics.get("recall", 0), metrics.get("f1", 0),
-            metrics.get("avg_classifiers", 0), metrics.get("avg_latency_ms", 0),
-            metrics.get("throughput", 0)))
+            metrics.get("non_precision", 0), metrics.get("non_recall", 0),
+            metrics.get("non_f1", 0), metrics.get("avg_classifiers", 0),
+            metrics.get("avg_latency_ms", 0), metrics.get("throughput", 0)))
 
 
 # 生成 Markdown 版结果表：上半部分是 5 个分类器明细，下半部分是测试集方法对比。
@@ -86,16 +99,22 @@ def write_markdown(results: Dict[str, Dict[str, float]], classifier_metrics: Dic
         "",
         "## Test-set comparison",
         "",
-        "| Method | Acc | Prec | Rec | F1 | Calls | Latency (ms) | Throughput |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Method | Acc | Macro P | Macro R | Macro F1 | Off P | Off R | Off F1 "
+        "| Non P | Non R | Non F1 | Calls | Latency (ms) | Throughput |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     # 每个方法一行，列顺序与上面的表头严格一致。
     for name, metrics in results.items():
-        lines.append("| {} | {:.4f} | {:.4f} | {:.4f} | {:.4f} | {:.2f} | {:.2f} | {:.1f} |".format(
-            name, metrics.get("accuracy", 0), metrics.get("precision", 0),
-            metrics.get("recall", 0), metrics.get("f1", 0),
-            metrics.get("avg_classifiers", 0), metrics.get("avg_latency_ms", 0),
-            metrics.get("throughput", 0)))
+        lines.append(
+            "| {} | {:.4f} | {:.4f} | {:.4f} | {:.4f} | {:.4f} | {:.4f} | {:.4f} "
+            "| {:.4f} | {:.4f} | {:.4f} | {:.2f} | {:.2f} | {:.1f} |".format(
+                name, metrics.get("accuracy", 0),
+                metrics.get("macro_precision", 0), metrics.get("macro_recall", 0),
+                metrics.get("macro_f1", 0), metrics.get("precision", 0),
+                metrics.get("recall", 0), metrics.get("f1", 0),
+                metrics.get("non_precision", 0), metrics.get("non_recall", 0),
+                metrics.get("non_f1", 0), metrics.get("avg_classifiers", 0),
+                metrics.get("avg_latency_ms", 0), metrics.get("throughput", 0)))
 
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -229,9 +248,35 @@ def main():
                      max_steps=ppo_cfg.max_steps, threshold=args.threshold,
                      stage2_priority=stage2_priority)
     # 4) 训练 PPO 策略（5 个分类器全程冻结）
+    # 训练日志同时输出到控制台和 reports/ppo_training_log.txt，方便回看每轮的学习情况。
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = REPORT_DIR / "ppo_training_log.txt"
+    log_file = open(log_path, "w", encoding="utf-8")
+
+    def log(msg: str) -> None:
+        print(msg)
+        log_file.write(str(msg) + "\n")
+        log_file.flush()
+
+    # 动作下标到名字的映射：前 K 个是分类器，最后两个是判定动作。
+    action_labels = [spec.name for spec in specs] + ["decide_toxic", "decide_nontoxic"]
+    log("===== PPO-CIS training log =====")
+    log("epochs={} batch_size={} update_epochs={} lr={} clip={} "
+        "entropy_coef={} explore_decide={} threshold={} val_metric={}".format(
+            ppo_cfg.epochs, ppo_cfg.batch_size, ppo_cfg.update_epochs,
+            ppo_cfg.lr, ppo_cfg.clip, ppo_cfg.entropy_coef,
+            ppo_cfg.explore_decide, args.threshold, args.val_metric))
+    log("ppo_train={} ppo_dev={} test={} stage1={} stage2={}".format(
+        len(splits["ppo_train"]), len(splits["ppo_dev"]), len(splits["test"]),
+        [specs[i].name for i in s1], [specs[i].name for i in s2]))
+
     # train_ppo 内部按 val_metric 在每个 epoch 后评估并保存最佳权重，history 记录训练曲线。
-    policy, history = train_ppo(train_env, ppo_cfg, ppo_device, reward_cfg,
-                                val_env=val_env, val_metric=args.val_metric)
+    try:
+        policy, history = train_ppo(train_env, ppo_cfg, ppo_device, reward_cfg,
+                                    val_env=val_env, val_metric=args.val_metric,
+                                    log=log, action_labels=action_labels)
+    finally:
+        log_file.close()
     # 用最佳权重在验证集上贪心评估一次，作为报告里的 PPO 验证指标。
     ppo_val_metrics = evaluate_policy(policy, val_env, ppo_device)
     print("PPO validation (best epoch): acc={:.4f} f1={:.4f} calls={:.2f} "
@@ -327,6 +372,7 @@ def main():
 
     # 打印所有产物路径，方便查找结果文件。
     print(f"\nSaved: {PPO_DIR / 'policy.pt'}")
+    print(f"Saved: {log_path}")
     print(f"Saved: {REPORT_DIR / 'ppo_cis_results.csv'}")
     print(f"Saved: {REPORT_DIR / 'ppo_cis_results.md'}")
     print(f"Saved: {REPORT_DIR / 'ppo_cis_results.json'}")

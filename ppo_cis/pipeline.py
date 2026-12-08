@@ -261,8 +261,14 @@ class PPOEnv:
         self.pred = torch.full((self.n,), -1, dtype=torch.long)  # -1 = 尚未判定
         self.calls = torch.zeros(self.n, dtype=torch.long)      # 已调用模型次数
         self.elapsed = torch.zeros(self.n, dtype=torch.float32)  # 累计延迟（秒）
+        # 分阶段调用次数：日志里用来区分 Stage 1 / Stage 2 各调了几次。
+        self.stage1_calls = torch.zeros(self.n, dtype=torch.long)
+        self.stage2_calls = torch.zeros(self.n, dtype=torch.long)
         # 每条样本的终止奖励，供验证集按“平均奖励”选择 epoch。
         self.ep_reward = torch.zeros(self.n, dtype=torch.float32)
+        # 奖励拆成两项：分类奖励（对/错）和时间惩罚，方便训练日志单独打印。
+        self.cls_reward = torch.zeros(self.n, dtype=torch.float32)
+        self.time_penalty = torch.zeros(self.n, dtype=torch.float32)
         return self.obs()
 
     def obs(self) -> torch.Tensor:
@@ -358,9 +364,13 @@ class PPOEnv:
         label = int(self.cur_labels[i])
         r = self.cfg.correct_reward
         # 分类奖励：判对 +r，判错 -iota*r（iota = penalty_factor）
-        reward = r if pred == label else -self.cfg.penalty_factor * r
-        reward += time_reward(float(self.elapsed[i]), self.cfg)   # 时间惩罚（秒）
-        return reward
+        cls_reward = r if pred == label else -self.cfg.penalty_factor * r
+        # 时间惩罚：调用越多、延迟越大，这一项越负（秒）
+        penalty = time_reward(float(self.elapsed[i]), self.cfg)
+        # 拆项存下来，供训练日志区分“判断变准”和“调用变少”带来的奖励变化。
+        self.cls_reward[i] = cls_reward
+        self.time_penalty[i] = penalty
+        return cls_reward + penalty
 
     # 把某条样本标记为结束：结算奖励、记录预测值（每条只结算一次）
     def _terminate(self, i: int, pred: int, rewards: torch.Tensor) -> None:
@@ -419,6 +429,11 @@ class PPOEnv:
             self.state[i, k] = self.cur_probs[i, k]
             self.used[i, k] = True
             self.calls[i] += 1
+            # 按当前阶段分别计数，训练日志据此打印 Stage 1 / Stage 2 的平均调用数。
+            if int(self.stage[i]) == 1:
+                self.stage1_calls[i] += 1
+            else:
+                self.stage2_calls[i] += 1
             self.elapsed[i] += float(self.latencies[k])   # 延迟单位：秒
             # 不再在“阶段用尽”时强制切换：升级与判定都交给策略按掩码决定，
             # 否则打完两个小模型就再也没有“出口判无毒”的机会。
