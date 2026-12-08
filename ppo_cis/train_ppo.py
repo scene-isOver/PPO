@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--confidence_threshold", default=0.70, type=float,
                         help="threshold of the fixed cascade baseline")
     parser.add_argument("--threshold", default=0.70, type=float,
-                        help="confidence gate of the PPO action mask")
+                        help="fallback confidence threshold when max_steps is reached")
     parser.add_argument("--stage2_priority", default="roberta_plain,bert,tke_bert",
                         help="Stage 2 判定优先级：第一个是主判定模型，其后是灰区参考模型")
     parser.add_argument("--force_scores", action="store_true")

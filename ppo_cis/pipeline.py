@@ -8,9 +8,10 @@ Environment (two stages, following the paper's MDP):
     state   : beta vector of length K; called classifiers hold p(toxic),
               uncalled classifiers hold -1.
     actions : 0..K-1 = call classifier k, K = "toxic", K+1 = "nontoxic".
-    stage 1 : 只输出“无毒”；融合概率达阈值即可出口，调用过任意模型后也可随时
-              升级到第二阶段（策略自己决定什么时候跳过剩余小模型）。
-    stage 2 : 按同一阈值单侧判定：无毒概率达阈值判无毒，否则判有毒。
+    stage 1 : 调过任意模型后，“判无毒出口”和“升级到第二阶段”都始终合法，
+              由策略自己学习什么时候跳过剩余小模型、什么时候收手。
+    stage 2 : 调过主判定模型后，两个判定动作都始终合法，判定时机同样由策略学习；
+              固定阈值只在步数耗尽时兜底。
     reward  : 逐样本时间惩罚（time_reward）+ 分类奖励 r / -iota*r
               + 可选的 Eq.(6) 吞吐奖励（默认权重 0，仅作报告指标）。
 """
@@ -291,8 +292,9 @@ class PPOEnv:
         # 当前阶段可调用的模型列：第一阶段用小模型，第二阶段用大模型
         return self.stage1_idx if int(self.stage[i]) == 1 else self.stage2_idx
 
-    # ===================== Stage 2 判定（主模型固定优先） =====================
-    # 主判定模型固定为 stage2_priority 里排名最高的那个（默认 bert），与调用顺序无关：
+    # ===================== Stage 2 兜底判定（仅步数耗尽时使用） =====================
+    # 正常训练/评估中判定时机由 PPO 学习，只有达到 max_steps 仍未判定时才走这里。
+    # 主判定模型固定为 stage2_priority 里排名最高的那个，与调用顺序无关：
     #   0) 主模型还没被调用 -> 不判定，逼策略先把主模型调出来；
     #   1) 主模型 p >= threshold      -> 判有毒；
     #   2) 主模型 p <= 1 - threshold  -> 判无毒；
@@ -322,12 +324,11 @@ class PPOEnv:
     def action_mask(self) -> torch.Tensor:
         """返回每条样本当前的合法动作掩码。
 
-        第一阶段：只输出“无毒”。融合后的无毒概率达到阈值就允许出口；只要已经
-        调用过至少一个模型，就允许随时升级到第二阶段（不再要求把第一阶段用满，
-        这样策略才能学“什么时候跳过剩下的小模型”）。
+        第一阶段：调过至少一个模型后，“立刻判无毒出口”和“升级到第二阶段”
+        都随时合法，由 PPO 自己学习什么时候收手，不再用置信阈值替它做决定。
 
-        第二阶段：由主判定模型（默认 bert）给出结论；只有当它落在灰区时，才用
-        下一优先级的模型做第二意见，避免弱模型参与平均稀释强模型。
+        第二阶段：调过主判定模型后，“判有毒”和“判无毒”都随时合法；
+        置信阈值只保留在步数耗尽的兜底逻辑里，判定时机同样交给策略学习。
         """
         mask = torch.zeros((self.n, self.action_dim), dtype=torch.bool)
         for i in range(self.n):
@@ -344,18 +345,17 @@ class PPOEnv:
                 continue                     # 还没调过模型时只能继续调用，不能判定
 
             if int(self.stage[i]) == 1:
-                # 第一阶段只用已调用小模型的 p(toxic) 均值作为融合概率
-                mean_toxic = float(torch.stack(
-                    [self.state[i, k] for k in used_cols]).mean())
-                mean_nontoxic = 1.0 - mean_toxic
-                if mean_nontoxic >= self.threshold:
-                    mask[i, self.K + 1] = True      # 融合概率可信 -> 判无毒出口
-                mask[i, self.K] = True              # 调用过模型即可升级
+                # 调过至少一个模型后，PPO 自己决定：继续调小模型、判无毒出口、
+                # 还是升级到第二阶段；这里不再检查 mean_nontoxic 是否达到阈值。
+                mask[i, self.K + 1] = True          # 判无毒出口
+                mask[i, self.K] = True              # 升级到第二阶段
             else:
-                # 第二阶段：主判定模型说了算，灰区才找第二意见
-                pred, decided = self._stage2_decision(i, used_cols)
-                if decided:
-                    mask[i, self.K if pred == 1 else self.K + 1] = True
+                # 第二阶段：主判定模型调过后，两个判定动作都合法，
+                # 由 PPO 学习“什么时候有把握收手”，而不是被 p1 阈值卡住。
+                primary = self.stage2_primary
+                if primary is None or bool(self.used[i, primary]):
+                    mask[i, self.K] = True          # 判有毒
+                    mask[i, self.K + 1] = True      # 判无毒
         return mask
 
     # ------------------------------------------------------------- 奖励 ----
@@ -383,7 +383,10 @@ class PPOEnv:
         self.done[i] = True
 
     def _force_decision(self, i: int, rewards: torch.Tensor) -> None:
-        """步数用尽时的兜底：按与掩码完全相同的单侧阈值规则判定。"""
+        """步数用尽时的兜底：用固定阈值强制给出结论，避免样本没有预测。
+
+        正常训练/评估中判定时机由 PPO 学习，这里只处理步数耗尽仍没判定的情况。
+        """
         cols = [k for k in self._stage_columns(i) if bool(self.used[i, k])]
         if not cols:
             cols = [k for k in range(self.K) if bool(self.used[i, k])]
@@ -417,7 +420,7 @@ class PPOEnv:
                 if int(self.stage[i]) == 1:
                     if action == self.K:          # 第一阶段判毒 = 升级到第二阶段
                         self.stage[i] = 2
-                    else:                          # 置信无毒 -> 直接出口
+                    else:                          # 判无毒出口（不再受阈值限制）
                         self._terminate(i, 0, rewards)
                 else:
                     # 第二阶段：K 判有毒，K+1 判无毒，直接终止

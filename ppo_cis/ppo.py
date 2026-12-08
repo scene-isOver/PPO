@@ -87,10 +87,10 @@ def collect_rollout(env, policy: ActorCritic, device: torch.device,
                     reward_cfg: RewardConfig, explore_decide: float = 0.0) -> Rollout:
     """Run one full episode set (``env`` must already be reset).
 
-    ``explore_decide`` forces an early decision on a fraction of the samples
-    where the confidence gate allows it.  Without it the "decide" actions are
-    sampled too rarely to ever get a gradient, and the policy collapses into
-    calling every classifier.
+    ``explore_decide`` forces an early terminal action on a fraction of the
+    samples where a decide/advance action is legal.  Without it the "decide"
+    actions are sampled too rarely to ever get a gradient, and the policy
+    collapses into calling every classifier.
     """
     n = env.n                                              # 本批样本数
     obs_list, mask_list, action_list, logp_list = [], [], [], []
@@ -126,10 +126,12 @@ def collect_rollout(env, policy: ActorCritic, device: torch.device,
                 used_mask = state_v >= 0
                 mean_p = ((state_v * used_mask).sum(dim=1)
                           / used_mask.sum(dim=1).clamp(min=1))
+                # 阈值已不参与正常判定，这里用 0.5 作为探索时的倾向：
+                # 平均 p(toxic) 过半就倾向判毒/升级，否则倾向判无毒出口。
                 prefer = torch.where(
-                    1.0 - mean_p >= env.threshold,
-                    torch.full_like(sampled, env.K + 1),
-                    torch.full_like(sampled, env.K))
+                    mean_p >= 0.5,
+                    torch.full_like(sampled, env.K),
+                    torch.full_like(sampled, env.K + 1))
                 other = torch.where(prefer == env.K, env.K + 1, env.K)
                 prefer_ok = decide_ok.gather(
                     1, (prefer - env.K).unsqueeze(1)).squeeze(1)
