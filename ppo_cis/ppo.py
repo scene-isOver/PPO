@@ -2,6 +2,7 @@
 
 The policy is the paper's classifier-selection policy:
     observation = beta vector (one toxicity probability per classifier, -1 if unused)
+                  + stage flag + seven uncertainty statistics over called models
     action      = call classifier k, or decide toxic / nontoxic
     stage 1     = high-throughput models; "toxic" escalates to stage 2
     stage 2     = high-accuracy models; "toxic" / "nontoxic" terminate
@@ -122,9 +123,12 @@ def collect_rollout(env, policy: ActorCritic, device: torch.device,
             can_decide = decide_ok.any(dim=1)
             force_mask = (torch.rand(can_decide.shape, device=device) < explore_decide) & can_decide
             if bool(force_mask.any()):
+                # 只取 β 列（前 K 维）：新增的阶段位与统计特征不是分类器分数，
+                # 不能参与“已调用模型均值”的计算。
+                beta = state_v[:, :env.K]
                 # -1 哨兵表示未调用，均值只统计已调用过的模型
-                used_mask = state_v >= 0
-                mean_p = ((state_v * used_mask).sum(dim=1)
+                used_mask = beta >= 0
+                mean_p = ((beta * used_mask).sum(dim=1)
                           / used_mask.sum(dim=1).clamp(min=1))
                 prefer = torch.where(
                     1.0 - mean_p >= env.threshold,

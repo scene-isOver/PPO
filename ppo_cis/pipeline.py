@@ -6,7 +6,9 @@ simulates the cascade without re-running the heavy transformer encoders.
 
 Environment (two stages, following the paper's MDP):
     state   : beta vector of length K; called classifiers hold p(toxic),
-              uncalled classifiers hold -1.
+              uncalled classifiers hold -1.  The observation appends a stage
+              flag plus seven statistics over the *called* classifiers only
+              (mean / max / min / range / entropy / disagreement / used ratio).
     actions : 0..K-1 = call classifier k, K = "toxic", K+1 = "nontoxic".
     stage 1 : 只输出“无毒”；融合概率达阈值即可出口，调用过任意模型后也可随时
               升级到第二阶段（策略自己决定什么时候跳过剩余小模型）。
@@ -15,6 +17,8 @@ Environment (two stages, following the paper's MDP):
               + 可选的 Eq.(6) 吞吐奖励（默认权重 0，仅作报告指标）。
 """
 from __future__ import annotations
+
+import math
 
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -222,6 +226,10 @@ class PPOEnv:
     In stage 1 "toxic" means *escalate to stage 2*; in stage 2 it terminates.
     """
 
+    # obs() 在 β 向量与阶段标志之后追加的统计特征，顺序与 _state_features 一致
+    STATE_FEATURES = ("mean", "max", "min", "range", "entropy",
+                      "disagreement", "used_ratio")
+
     def __init__(self, probs: np.ndarray, labels: np.ndarray, latencies: np.ndarray,
                  reward_cfg: RewardConfig, stage1_idx: Sequence[int],
                  stage2_idx: Sequence[int], max_steps: int = 8,
@@ -272,20 +280,61 @@ class PPOEnv:
         return self.obs()
 
     def obs(self) -> torch.Tensor:
-        """状态：β 向量（K 维）+ 一个阶段标志位。
+        """状态：β 向量（K 维）+ 阶段标志 + 7 个不确定性特征。
 
         β 向量的前两位是小模型的概率、后三位是大模型的概率；当“两个小模型都调过、
         还没升级”和“刚升级、还没调大模型”时 β 完全相同，仅靠 β 无法区分这两
         种处境（前者还能出口判无毒，后者必须先调大模型）。因此额外拼接一维阶段
         标志，让策略和价值函数能判断“现在是不是已经进入第二阶段”。
+
+        阶段标志之后再拼 7 个统计特征（均值 / 最大 / 最小 / 极差 / 熵 / 分歧 /
+        已调用比例），让策略不必自己从 K 个孤立概率里推断“模型们是一致还是
+        互相打架”，从而更容易识别高不确定性、高分歧的难样本。特征只统计已调用
+        的模型，未调用的 -1 不参与计算。
         """
-        # 阶段标志拼成 (n, 1)，与 β 向量 (n, K) 拼接得到 (n, K+1) 观测
+        # 阶段标志拼成 (n, 1)，与 β 向量 (n, K) 拼接
         stage_flag = (self.stage == 2).float().unsqueeze(1)
-        return torch.cat([self.state, stage_flag], dim=1)
+        return torch.cat([self.state, stage_flag, self._state_features()], dim=1)
 
     @property
     def obs_dim(self) -> int:
-        return self.K + 1
+        # β 向量 + 阶段标志 + 不确定性特征
+        return self.K + 1 + len(self.STATE_FEATURES)
+
+    # 在“已调用”的模型概率上计算不确定性统计量，返回 (n, 7)。
+    # 只用 self.state（β 向量，未调用为 -1），绝不使用 self.cur_probs，
+    # 否则会把尚未调用模型的分数泄漏给策略，破坏 MDP 的时序假设。
+    def _state_features(self) -> torch.Tensor:
+        p = self.state                                    # (n, K)，未调用为 -1
+        used = self.used                                  # (n, K) bool
+        cnt = used.sum(dim=1).float()                     # (n,) 已调用模型数
+        safe = cnt.clamp(min=1.0)                         # 防止除以 0
+
+        # 均值：正好是 Stage 1 的出口门控量（1 - mean >= threshold），直接暴露给策略
+        mean = (p.clamp(min=0.0) * used).sum(dim=1) / safe
+        # 逐样本的最大 / 最小概率；一个都没调用时统一记 0
+        max_p = p.masked_fill(~used, -1.0).max(dim=1).values.clamp(min=0.0)
+        min_p = p.masked_fill(~used, 2.0).min(dim=1).values.clamp(max=1.0)
+        min_p = min_p.masked_fill(cnt == 0, 0.0)
+        # 极差：最大最小概率差，越大说明模型之间的判断越撕裂
+        rng = (max_p - min_p).clamp(min=0.0)
+
+        # 二元熵（按 ln2 归一化到 [0, 1]）：单个模型自己有多犹豫
+        q = p.clamp(1e-6, 1.0 - 1e-6)
+        ent = -(q * q.log() + (1.0 - q) * (1.0 - q).log()) / math.log(2.0)
+        entropy = (ent * used).sum(dim=1) / safe
+
+        # 模型间分歧：已调用模型两两概率差的均值；不足两个模型时记 0
+        pair = used.unsqueeze(2) & used.unsqueeze(1)      # (n, K, K)
+        diff = (p.unsqueeze(2) - p.unsqueeze(1)).abs()
+        n_pairs = pair.sum(dim=(1, 2)).float().clamp(min=1.0)
+        disagreement = (diff * pair).sum(dim=(1, 2)) / n_pairs
+
+        # 已调用比例：告诉策略当前掌握了多少信息、处在轨迹的什么位置
+        used_ratio = cnt / float(self.K)
+
+        return torch.stack([mean, max_p, min_p, rng, entropy,
+                            disagreement, used_ratio], dim=1)
 
     def _stage_columns(self, i: int) -> List[int]:
         # 当前阶段可调用的模型列：第一阶段用小模型，第二阶段用大模型
