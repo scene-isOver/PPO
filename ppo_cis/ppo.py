@@ -2,7 +2,7 @@
 
 The policy is the paper's classifier-selection policy:
     observation = beta vector (one toxicity probability per classifier, -1 if unused)
-                  + stage flag + seven uncertainty statistics over called models
+                  + stage flag + seven statistics over the called classifiers
     action      = call classifier k, or decide toxic / nontoxic
     stage 1     = high-throughput models; "toxic" escalates to stage 2
     stage 2     = high-accuracy models; "toxic" / "nontoxic" terminate
@@ -116,28 +116,23 @@ def collect_rollout(env, policy: ActorCritic, device: torch.device,
         dist = Categorical(logits=logits)
         sampled = dist.sample()
 
-        # 强制探索：以 explore_decide 的概率把“本该判定”的样本强制走判定动作，
+        # 强制探索：以 explore_decide 的概率把“已经可以判定”的样本强制走判定动作，
         # 否则判定动作采样太少、拿不到梯度，策略会退化成“把所有分类器都调一遍”。
+        # 掩码里已经没有阈值，这里就在两个合法判定动作之间随机选一个，不引入任何规则。
         if explore_decide > 0.0:
             decide_ok = mask_v[:, env.K:env.K + 2]
             can_decide = decide_ok.any(dim=1)
             force_mask = (torch.rand(can_decide.shape, device=device) < explore_decide) & can_decide
             if bool(force_mask.any()):
-                # 只取 β 列（前 K 维）：新增的阶段位与统计特征不是分类器分数，
-                # 不能参与“已调用模型均值”的计算。
-                beta = state_v[:, :env.K]
-                # -1 哨兵表示未调用，均值只统计已调用过的模型
-                used_mask = beta >= 0
-                mean_p = ((beta * used_mask).sum(dim=1)
-                          / used_mask.sum(dim=1).clamp(min=1))
-                prefer = torch.where(
-                    1.0 - mean_p >= env.threshold,
-                    torch.full_like(sampled, env.K + 1),
-                    torch.full_like(sampled, env.K))
-                other = torch.where(prefer == env.K, env.K + 1, env.K)
-                prefer_ok = decide_ok.gather(
-                    1, (prefer - env.K).unsqueeze(1)).squeeze(1)
-                chosen = torch.where(prefer_ok, prefer, other)
+                picks = torch.randint(0, 2, sampled.shape, device=device)
+                cand = torch.where(picks == 0,
+                                   torch.full_like(sampled, env.K),
+                                   torch.full_like(sampled, env.K + 1))
+                other = torch.where(cand == env.K,
+                                    torch.full_like(sampled, env.K + 1),
+                                    torch.full_like(sampled, env.K))
+                cand_ok = decide_ok.gather(1, (cand - env.K).unsqueeze(1)).squeeze(1)
+                chosen = torch.where(cand_ok, cand, other)
                 sampled = torch.where(force_mask, chosen, sampled)
 
         # 有效样本的网络输出写回长度 N 的缓冲区，无效位置保持 0

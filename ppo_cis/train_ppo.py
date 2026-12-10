@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--confidence_threshold", default=0.70, type=float,
                         help="threshold of the fixed cascade baseline")
     parser.add_argument("--threshold", default=0.70, type=float,
-                        help="confidence gate of the PPO action mask")
+                        help="兼容旧 checkpoint 的阈值字段，已不参与 PPO 决策")
     parser.add_argument("--stage2_priority", default="roberta_plain,bert,tke_bert",
                         help="Stage 2 判定优先级：第一个是主判定模型，其后是灰区参考模型")
     parser.add_argument("--force_scores", action="store_true")
@@ -262,10 +262,10 @@ def main():
     action_labels = [spec.name for spec in specs] + ["decide_toxic", "decide_nontoxic"]
     log("===== PPO-CIS training log =====")
     log("epochs={} batch_size={} update_epochs={} lr={} clip={} "
-        "entropy_coef={} explore_decide={} threshold={} val_metric={}".format(
+        "entropy_coef={} explore_decide={} decision=learned val_metric={}".format(
             ppo_cfg.epochs, ppo_cfg.batch_size, ppo_cfg.update_epochs,
             ppo_cfg.lr, ppo_cfg.clip, ppo_cfg.entropy_coef,
-            ppo_cfg.explore_decide, args.threshold, args.val_metric))
+            ppo_cfg.explore_decide, args.val_metric))
     log("ppo_train={} ppo_dev={} test={} stage1={} stage2={}".format(
         len(splits["ppo_train"]), len(splits["ppo_dev"]), len(splits["test"]),
         [specs[i].name for i in s1], [specs[i].name for i in s2]))
@@ -285,7 +285,7 @@ def main():
               ppo_val_metrics["avg_classifiers"], ppo_val_metrics["avg_latency_ms"],
               ppo_val_metrics["throughput"]))
 
-    # 保存策略时一并存下环境维度、分类器 spec、阶段划分、阈值和训练配置，
+    # 保存策略时一并存下环境维度、分类器 spec、阶段划分和训练配置，
     # 便于之后单独加载 policy.pt 复现推理，不再依赖本次运行的参数。
     PPO_DIR.mkdir(parents=True, exist_ok=True)
     torch.save({

@@ -249,7 +249,7 @@ class PPOConfig:
     update_epochs: int = 10        # 每个 batch 复用次数；4 次时单轮更新量太小
     hidden_dim: int = 64           # actor / critic MLP 的隐藏层宽度
     seed: int = 42                 # PPO 训练随机种子
-    max_steps: int = 8             # 单回合最大步数：覆盖 2 次 Stage 1 + 升级 + 3 次 Stage 2 + 决策
+    max_steps: int = 7             # 单回合最大步数 = 2 次 Stage 1 + 升级 + 3 次 Stage 2 + 决策
 
 
 # 奖励配置：r / iota 是分类奖励，u / phi / theta 是时间奖励；

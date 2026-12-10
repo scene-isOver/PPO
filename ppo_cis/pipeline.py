@@ -7,19 +7,17 @@ simulates the cascade without re-running the heavy transformer encoders.
 Environment (two stages, following the paper's MDP):
     state   : beta vector of length K; called classifiers hold p(toxic),
               uncalled classifiers hold -1.  The observation appends a stage
-              flag plus seven statistics over the *called* classifiers only
-              (mean / max / min / range / entropy / disagreement / used ratio).
+              flag plus seven statistics over the *called* classifiers only.
     actions : 0..K-1 = call classifier k, K = "toxic", K+1 = "nontoxic".
-    stage 1 : 只输出“无毒”；融合概率达阈值即可出口，调用过任意模型后也可随时
-              升级到第二阶段（策略自己决定什么时候跳过剩余小模型）。
-    stage 2 : 按同一阈值单侧判定：无毒概率达阈值判无毒，否则判有毒。
+    stage 1 : K = 升级到第二阶段，K+1 = 判无毒出口；调用过任意模型后两者都合法。
+    stage 2 : K = 判有毒，K+1 = 判无毒；调用过任意模型后两者都合法。
+    判定位置完全由策略学习，环境不再用任何置信阈值去指定“唯一正确的判定动作”。
     reward  : 逐样本时间惩罚（time_reward）+ 分类奖励 r / -iota*r
               + 可选的 Eq.(6) 吞吐奖励（默认权重 0，仅作报告指标）。
 """
 from __future__ import annotations
 
 import math
-
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -232,9 +230,11 @@ class PPOEnv:
 
     def __init__(self, probs: np.ndarray, labels: np.ndarray, latencies: np.ndarray,
                  reward_cfg: RewardConfig, stage1_idx: Sequence[int],
-                 stage2_idx: Sequence[int], max_steps: int = 8,
+                 stage2_idx: Sequence[int], max_steps: int = 7,
                  threshold: float = 0.7,
                  stage2_priority: Optional[Sequence[int]] = None):
+        # threshold / stage2_priority 是旧版“阈值规则”的入参，保留只为兼容已有
+        # checkpoint 与调用脚本；判定已完全交给策略，这两个参数不参与任何计算。
         self.probs = torch.as_tensor(probs, dtype=torch.float32)          # (N_all, K)
         self.labels = torch.as_tensor(labels, dtype=torch.long)           # (N_all,)
         self.latencies = torch.as_tensor(latencies, dtype=torch.float32)  # (K,) 秒
@@ -244,15 +244,7 @@ class PPOEnv:
         self.stage1_idx = list(stage1_idx)
         self.stage2_idx = list(stage2_idx)
         self.max_steps = max_steps
-        self.threshold = threshold
-        # Stage 2 判定优先级：rank 越小越优先，第一个是主判定模型。
-        # 默认沿用 stage2_idx 的顺序，train_ppo 会按 --stage2_priority 传入。
-        priority = list(stage2_priority) if stage2_priority else self.stage2_idx
-        self.stage2_rank = {j: r for r, j in enumerate(priority)}
-        # 主判定模型固定为 Stage 2 里优先级最高的那个（默认 bert），不随调用顺序变化。
-        self.stage2_primary = (min(self.stage2_idx,
-                                   key=lambda j: self.stage2_rank.get(j, len(priority)))
-                               if self.stage2_idx else None)
+        self.t = 0                            # 当前 episode 步数（reset 时清零）
         self.n = 0
 
     # ---------------------------------------------------------- 生命周期 ----
@@ -272,6 +264,8 @@ class PPOEnv:
         # 分阶段调用次数：日志里用来区分 Stage 1 / Stage 2 各调了几次。
         self.stage1_calls = torch.zeros(self.n, dtype=torch.long)
         self.stage2_calls = torch.zeros(self.n, dtype=torch.long)
+        # 当前 episode 已经走了几步，用于“最后一步必须判定”的终止保证。
+        self.t = 0
         # 每条样本的终止奖励，供验证集按“平均奖励”选择 epoch。
         self.ep_reward = torch.zeros(self.n, dtype=torch.float32)
         # 奖励拆成两项：分类奖励（对/错）和时间惩罚，方便训练日志单独打印。
@@ -292,7 +286,7 @@ class PPOEnv:
         互相打架”，从而更容易识别高不确定性、高分歧的难样本。特征只统计已调用
         的模型，未调用的 -1 不参与计算。
         """
-        # 阶段标志拼成 (n, 1)，与 β 向量 (n, K) 拼接
+        # 阶段标志拼成 (n, 1)，与 β 向量 (n, K)、统计特征拼成完整观测
         stage_flag = (self.stage == 2).float().unsqueeze(1)
         return torch.cat([self.state, stage_flag, self._state_features()], dim=1)
 
@@ -310,7 +304,7 @@ class PPOEnv:
         cnt = used.sum(dim=1).float()                     # (n,) 已调用模型数
         safe = cnt.clamp(min=1.0)                         # 防止除以 0
 
-        # 均值：正好是 Stage 1 的出口门控量（1 - mean >= threshold），直接暴露给策略
+        # 均值：已调用模型的平均 p(toxic)，是“整体有多像有毒”的直接概括
         mean = (p.clamp(min=0.0) * used).sum(dim=1) / safe
         # 逐样本的最大 / 最小概率；一个都没调用时统一记 0
         max_p = p.masked_fill(~used, -1.0).max(dim=1).values.clamp(min=0.0)
@@ -340,45 +334,23 @@ class PPOEnv:
         # 当前阶段可调用的模型列：第一阶段用小模型，第二阶段用大模型
         return self.stage1_idx if int(self.stage[i]) == 1 else self.stage2_idx
 
-    # ===================== Stage 2 判定（主模型固定优先） =====================
-    # 主判定模型固定为 stage2_priority 里排名最高的那个（默认 bert），与调用顺序无关：
-    #   0) 主模型还没被调用 -> 不判定，逼策略先把主模型调出来；
-    #   1) 主模型 p >= threshold      -> 判有毒；
-    #   2) 主模型 p <= 1 - threshold  -> 判无毒；
-    #   3) 落在灰区 (1-threshold, threshold) 时，与已调用的参考模型取平均，以 0.5 切开；
-    #   4) 灰区且没有参考模型可参照 -> 暂不判定，让策略继续调用。
-    # 返回 (pred, decided)；decided=False 表示当前信息不足以做结论。
-    def _stage2_decision(self, i: int, used_cols: Sequence[int]) -> Tuple[int, bool]:
-        primary = self.stage2_primary
-        if primary is None or not bool(self.used[i, primary]):
-            return 0, False
-        p1 = float(self.state[i, primary])   # 主判定模型的 p(toxic)
-        if p1 >= self.threshold:             # 高置信有毒
-            return 1, True
-        if 1.0 - p1 >= self.threshold:       # 高置信无毒
-            return 0, True
-        # 灰区：按优先级找已调用的参考模型，与主模型取平均后以 0.5 切开
-        refs = sorted([j for j in used_cols
-                       if j != primary and j in self.stage2_rank],
-                      key=lambda j: self.stage2_rank[j])
-        if refs:
-            p2 = float(self.state[i, refs[0]])
-            return (1 if 0.5 * (p1 + p2) >= 0.5 else 0), True
-        if all(bool(self.used[i, j]) for j in self.stage2_idx):
-            return (1 if p1 >= 0.5 else 0), True
-        return 0, False
-
     def action_mask(self) -> torch.Tensor:
-        """返回每条样本当前的合法动作掩码。
+        """返回每条样本当前的合法动作掩码：只保留结构约束，判定由策略学习。
 
-        第一阶段：只输出“无毒”。融合后的无毒概率达到阈值就允许出口；只要已经
-        调用过至少一个模型，就允许随时升级到第二阶段（不再要求把第一阶段用满，
-        这样策略才能学“什么时候跳过剩下的小模型”）。
+        约束：
+          1. 当前阶段尚未调用的模型都可以调用（不允许重复调用同一个模型）；
+          2. 只要调用过当前阶段的任意模型，两个判定动作同时合法——
+             第一阶段 K = 升级到第二阶段，K+1 = 判无毒出口；
+             第二阶段 K = 判有毒，K+1 = 判无毒；
+          3. 一个模型都没调过时不能判定（禁止零信息结论），但走到最后一步
+             必须给出结论：第二阶段两个方向都合法，第一阶段只保留“判无毒
+             出口”（此时升级已来不及再判定），保证 episode 一定终止。
 
-        第二阶段：由主判定模型（默认 bert）给出结论；只有当它落在灰区时，才用
-        下一优先级的模型做第二意见，避免弱模型参与平均稀释强模型。
+        这里刻意不再用置信阈值去挑“唯一正确的判定动作”：一旦那样做，标签就
+        由规则决定，策略只剩下“调哪个模型”可学，最终必然收敛成静态级联。
         """
         mask = torch.zeros((self.n, self.action_dim), dtype=torch.bool)
+        last_step = self.t >= self.max_steps - 1
         for i in range(self.n):
             if self.done[i]:
                 continue                     # 已终止样本没有任何合法动作
@@ -388,23 +360,17 @@ class PPOEnv:
                 if not self.used[i, k]:
                     mask[i, k] = True
 
-            used_cols = [k for k in cols if bool(self.used[i, k])]
-            if not used_cols:
-                continue                     # 还没调过模型时只能继续调用，不能判定
-
-            if int(self.stage[i]) == 1:
-                # 第一阶段只用已调用小模型的 p(toxic) 均值作为融合概率
-                mean_toxic = float(torch.stack(
-                    [self.state[i, k] for k in used_cols]).mean())
-                mean_nontoxic = 1.0 - mean_toxic
-                if mean_nontoxic >= self.threshold:
-                    mask[i, self.K + 1] = True      # 融合概率可信 -> 判无毒出口
-                mask[i, self.K] = True              # 调用过模型即可升级
-            else:
-                # 第二阶段：主判定模型说了算，灰区才找第二意见
-                pred, decided = self._stage2_decision(i, used_cols)
-                if decided:
-                    mask[i, self.K if pred == 1 else self.K + 1] = True
+            used_any = any(bool(self.used[i, k]) for k in cols)
+            if last_step:
+                # 最后一步必须给出结论：第二阶段判毒/判无毒都合法；
+                # 第一阶段只剩“判无毒出口”有意义（升级后已没有时间再判定）。
+                if int(self.stage[i]) == 2:
+                    mask[i, self.K] = True
+                mask[i, self.K + 1] = True
+            elif used_any:
+                # 两个判定动作都交给策略权衡：精度 vs 延迟
+                mask[i, self.K] = True
+                mask[i, self.K + 1] = True
         return mask
 
     # ------------------------------------------------------------- 奖励 ----
@@ -436,27 +402,6 @@ class PPOEnv:
         self.pred[i] = pred
         self.done[i] = True
 
-    def _force_decision(self, i: int, rewards: torch.Tensor) -> None:
-        """步数用尽时的兜底：按与掩码完全相同的单侧阈值规则判定。"""
-        cols = [k for k in self._stage_columns(i) if bool(self.used[i, k])]
-        if not cols:
-            cols = [k for k in range(self.K) if bool(self.used[i, k])]
-        if not cols:
-            self._terminate(i, 0, rewards)
-            return
-        if int(self.stage[i]) == 2:
-            pred, decided = self._stage2_decision(i, cols)
-            if not decided:
-                # 灰区且没有第二个模型可参照：优先用主模型自己的 0.5，保证一定有结果
-                order = sorted([j for j in cols if j in self.stage2_rank],
-                               key=lambda j: (j != self.stage2_primary,
-                                              self.stage2_rank[j]))
-                pred = 1 if (order and float(self.state[i, order[0]]) >= 0.5) else 0
-            self._terminate(i, pred, rewards)
-            return
-        mean_nontoxic = 1.0 - float(self.cur_probs[i, cols].mean())
-        self._terminate(i, 0 if mean_nontoxic >= self.threshold else 1, rewards)
-
     # ---------------------------------------------------------------- 单步 ----
     # 执行一步：判定/升级类动作结算或切换阶段；模型类动作记录概率、调用数和延迟。
     def step(self, actions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -471,7 +416,7 @@ class PPOEnv:
                 if int(self.stage[i]) == 1:
                     if action == self.K:          # 第一阶段判毒 = 升级到第二阶段
                         self.stage[i] = 2
-                    else:                          # 置信无毒 -> 直接出口
+                    else:                          # K+1：判无毒出口
                         self._terminate(i, 0, rewards)
                 else:
                     # 第二阶段：K 判有毒，K+1 判无毒，直接终止
@@ -491,16 +436,19 @@ class PPOEnv:
             self.elapsed[i] += float(self.latencies[k])   # 延迟单位：秒
             # 不再在“阶段用尽”时强制切换：升级与判定都交给策略按掩码决定，
             # 否则打完两个小模型就再也没有“出口判无毒”的机会。
+        self.t += 1                                # 推进 episode 步数
         return rewards, self.done.clone()
 
     # 每条样本当前累计的延迟（秒），评估时用来算平均延迟和吞吐
     def sample_latency(self) -> torch.Tensor:
         return self.elapsed.clone()
 
-    # 收尾：对达到 max_steps 仍没判定的样本强制做出判定
+    # 收尾：正常路径下掩码会在最后一步只保留判定动作，这里只是防御性兜底
     def finalize(self) -> None:
         """Force a decision for any sample left undecided after ``max_steps``."""
         rewards = torch.zeros(self.n)
         for i in range(self.n):
-            if not self.done[i]:          # 超步数仍无结论 -> 强制判定
-                self._force_decision(i, rewards)
+            if not self.done[i]:
+                # 只有 max_steps 小到连一次调用加一次判定都放不下时才会走到这里；
+                # 记成“无毒”只是为了不让 -1 进入指标，正常训练与评估不会触发。
+                self._terminate(i, 0, rewards)
