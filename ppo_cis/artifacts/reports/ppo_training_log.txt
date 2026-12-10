@@ -1,54 +1,54 @@
 ===== PPO-CIS training log =====
-epochs=10 batch_size=256 update_epochs=10 lr=0.001 clip=0.2 entropy_coef=0.05 explore_decide=0.1 threshold=0.7 val_metric=reward
+epochs=10 batch_size=256 update_epochs=10 lr=0.001 clip=0.2 entropy_coef=0.05 explore_decide=0.1 decision=learned val_metric=reward
 ppo_train=2564 ppo_dev=642 test=5266 stage1=['tiny_bert', 'distil_roberta'] stage2=['bert', 'roberta_plain', 'tke_bert']
-  epoch 1/10 batch 10/11: reward=129.9 acc=0.9414 calls=2.21 s1=1.45 s2=0.77 exit=0.414 esc=0.586 clsR=0.807 timeP=-0.299 H=0.399 KL=0.00315 EV=0.098 grad=0.11
-  epoch 1/10 batch 11/11: reward=3.2 acc=1.0000 calls=1.75 s1=1.25 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.197 H=0.432 KL=0.00531 EV=0.139 grad=0.35
-PPO epoch 1/10: reward=88.35 acc=0.9379 calls=2.40 s1=1.36 s2=1.04 exit=0.378 esc=0.622 clsR=0.797 timeP=-0.380 loss=0.2912 pi=-0.0146 v=0.5615 H=0.529 auxCE=0.5154 KL=0.00665 EV=0.067 grad=0.14
-  action distribution: tiny_bert=13.1% distil_roberta=21.1% bert=4.9% roberta_plain=15.4% tke_bert=4.9% decide_toxic=27.8% decide_nontoxic=12.8%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.549 thr=1398 TP=297 FP=21 FN=21 TN=303
-  epoch 2/10 batch 10/11: reward=114.1 acc=0.8984 calls=1.79 s1=1.21 s2=0.58 exit=0.453 esc=0.547 clsR=0.668 timeP=-0.222 H=0.307 KL=0.00276 EV=0.106 grad=0.07
-  epoch 2/10 batch 11/11: reward=3.2 acc=1.0000 calls=1.75 s1=1.25 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.208 H=0.235 KL=0.02238 EV=-0.813 grad=0.15
-PPO epoch 2/10: reward=123.77 acc=0.9371 calls=1.85 s1=1.24 s2=0.61 exit=0.451 esc=0.549 clsR=0.794 timeP=-0.240 loss=0.2995 pi=-0.0062 v=0.5558 H=0.329 auxCE=0.4419 KL=0.00523 EV=0.007 grad=0.12
-  action distribution: tiny_bert=12.6% distil_roberta=23.9% bert=1.4% roberta_plain=16.1% tke_bert=0.5% decide_toxic=30.5% decide_nontoxic=15.1%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 3/10 batch 10/11: reward=162.9 acc=0.9492 calls=1.65 s1=1.09 s2=0.56 exit=0.480 esc=0.520 clsR=0.842 timeP=-0.205 H=0.146 KL=0.00245 EV=0.118 grad=0.09
-  epoch 3/10 batch 11/11: reward=3.3 acc=1.0000 calls=1.50 s1=1.00 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.179 H=0.132 KL=0.00021 EV=-2.134 grad=0.31
-PPO epoch 3/10: reward=127.80 acc=0.9350 calls=1.69 s1=1.11 s2=0.59 exit=0.456 esc=0.544 clsR=0.787 timeP=-0.214 loss=0.3260 pi=-0.0025 v=0.5924 H=0.183 auxCE=0.4144 KL=0.00067 EV=-0.089 grad=0.16
-  action distribution: tiny_bert=4.2% distil_roberta=30.0% bert=0.9% roberta_plain=16.8% tke_bert=0.3% decide_toxic=31.9% decide_nontoxic=15.9%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 4/10 batch 10/11: reward=137.6 acc=0.9258 calls=1.66 s1=1.04 s2=0.63 exit=0.406 esc=0.594 clsR=0.760 timeP=-0.222 H=0.105 KL=0.00070 EV=0.138 grad=0.14
-  epoch 4/10 batch 11/11: reward=0.3 acc=0.7500 calls=1.50 s1=1.00 s2=0.50 exit=0.500 esc=0.500 clsR=0.250 timeP=-0.179 H=0.099 KL=0.00000 EV=-0.177 grad=0.66
-PPO epoch 4/10: reward=130.89 acc=0.9144 calls=1.63 s1=1.05 s2=0.58 exit=0.452 esc=0.548 clsR=0.726 timeP=-0.209 loss=0.4065 pi=-0.0019 v=0.7519 H=0.144 auxCE=0.3975 KL=0.00052 EV=0.095 grad=0.21
-  action distribution: tiny_bert=2.6% distil_roberta=30.4% bert=0.6% roberta_plain=17.2% tke_bert=0.4% decide_toxic=31.9% decide_nontoxic=16.8%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 5/10 batch 10/11: reward=139.7 acc=0.9336 calls=1.75 s1=1.09 s2=0.66 exit=0.395 esc=0.605 clsR=0.781 timeP=-0.235 H=0.187 KL=0.00039 EV=0.117 grad=0.11
-  epoch 5/10 batch 11/11: reward=3.3 acc=1.0000 calls=1.50 s1=1.00 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.179 H=0.223 KL=0.00232 EV=0.053 grad=0.22
-PPO epoch 5/10: reward=130.67 acc=0.9368 calls=1.64 s1=1.05 s2=0.58 exit=0.450 esc=0.550 clsR=0.794 timeP=-0.210 loss=0.3336 pi=-0.0028 v=0.5974 H=0.152 auxCE=0.4534 KL=0.00087 EV=0.094 grad=0.26
-  action distribution: tiny_bert=2.5% distil_roberta=30.6% bert=0.7% roberta_plain=17.2% tke_bert=0.4% decide_toxic=32.6% decide_nontoxic=16.0%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 6/10 batch 10/11: reward=120.1 acc=0.9062 calls=1.74 s1=1.16 s2=0.58 exit=0.449 esc=0.551 clsR=0.695 timeP=-0.226 H=0.308 KL=0.00066 EV=0.166 grad=0.25
-  epoch 6/10 batch 11/11: reward=3.8 acc=1.0000 calls=1.00 s1=1.00 s2=0.00 exit=1.000 esc=0.000 clsR=1.000 timeP=-0.038 H=0.306 KL=0.01471 EV=-16.674 grad=0.19
-PPO epoch 6/10: reward=128.70 acc=0.9379 calls=1.72 s1=1.19 s2=0.53 exit=0.497 esc=0.503 clsR=0.796 timeP=-0.207 loss=0.2984 pi=-0.0030 v=0.5530 H=0.260 auxCE=0.3788 KL=0.00446 EV=-1.420 grad=0.16
-  action distribution: tiny_bert=9.2% distil_roberta=28.2% bert=0.7% roberta_plain=15.0% tke_bert=0.2% decide_toxic=28.3% decide_nontoxic=18.5%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 7/10 batch 10/11: reward=161.3 acc=0.9531 calls=1.70 s1=1.12 s2=0.57 exit=0.445 esc=0.555 clsR=0.844 timeP=-0.214 H=0.196 KL=0.00034 EV=-0.008 grad=0.08
-  epoch 7/10 batch 11/11: reward=3.9 acc=1.0000 calls=1.00 s1=1.00 s2=0.00 exit=1.000 esc=0.000 clsR=1.000 timeP=-0.027 H=0.142 KL=0.00023 EV=-114.239 grad=0.13
-PPO epoch 7/10: reward=130.50 acc=0.9379 calls=1.62 s1=1.08 s2=0.54 exit=0.491 esc=0.509 clsR=0.797 timeP=-0.201 loss=0.3022 pi=-0.0033 v=0.5504 H=0.202 auxCE=0.4037 KL=0.00123 EV=-10.299 grad=0.17
-  action distribution: tiny_bert=4.8% distil_roberta=30.2% bert=0.8% roberta_plain=15.7% tke_bert=0.2% decide_toxic=29.5% decide_nontoxic=18.8%
-  val: acc=0.9330 f1=0.9323 macroF1=0.9330 reward=0.579 thr=1646 TP=296 FP=21 FN=22 TN=303
-  epoch 8/10 batch 10/11: reward=159.5 acc=0.9492 calls=1.69 s1=1.11 s2=0.58 exit=0.457 esc=0.543 clsR=0.836 timeP=-0.213 H=0.249 KL=0.00427 EV=0.180 grad=0.15
-  epoch 8/10 batch 11/11: reward=2.9 acc=1.0000 calls=2.00 s1=1.25 s2=0.75 exit=0.250 esc=0.750 clsR=1.000 timeP=-0.273 H=0.236 KL=0.00604 EV=-2.325 grad=0.16
-PPO epoch 8/10: reward=132.25 acc=0.9393 calls=1.71 s1=1.10 s2=0.60 exit=0.427 esc=0.573 clsR=0.802 timeP=-0.220 loss=0.3017 pi=-0.0025 v=0.5471 H=0.193 auxCE=0.4028 KL=0.00146 EV=-0.106 grad=0.14
-  action distribution: tiny_bert=4.3% distil_roberta=29.3% bert=0.6% roberta_plain=17.4% tke_bert=0.4% decide_toxic=33.0% decide_nontoxic=14.9%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 9/10 batch 10/11: reward=156.8 acc=0.9453 calls=1.59 s1=1.05 s2=0.54 exit=0.488 esc=0.512 clsR=0.818 timeP=-0.206 H=0.273 KL=0.00112 EV=0.088 grad=0.14
-  epoch 9/10 batch 11/11: reward=2.9 acc=1.0000 calls=1.75 s1=1.00 s2=0.75 exit=0.250 esc=0.750 clsR=1.000 timeP=-0.267 H=0.197 KL=0.03135 EV=-5.150 grad=0.29
-PPO epoch 9/10: reward=129.31 acc=0.9371 calls=1.65 s1=1.05 s2=0.60 exit=0.428 esc=0.572 clsR=0.794 timeP=-0.223 loss=0.3061 pi=-0.0049 v=0.5671 H=0.264 auxCE=0.4064 KL=0.00429 EV=-0.370 grad=0.13
-  action distribution: tiny_bert=8.6% distil_roberta=24.1% bert=0.7% roberta_plain=17.7% tke_bert=0.1% decide_toxic=32.2% decide_nontoxic=16.5%
-  val: acc=0.9346 f1=0.9340 macroF1=0.9346 reward=0.585 thr=1647 TP=297 FP=21 FN=21 TN=303
-  epoch 10/10 batch 10/11: reward=153.0 acc=0.9414 calls=1.65 s1=1.06 s2=0.59 exit=0.445 esc=0.555 clsR=0.812 timeP=-0.215 H=0.182 KL=0.00183 EV=0.119 grad=0.09
-  epoch 10/10 batch 11/11: reward=2.9 acc=1.0000 calls=1.75 s1=1.00 s2=0.75 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.268 H=0.270 KL=0.01972 EV=-0.790 grad=0.31
-PPO epoch 10/10: reward=129.38 acc=0.9361 calls=1.64 s1=1.04 s2=0.60 exit=0.447 esc=0.553 clsR=0.791 timeP=-0.220 loss=0.3135 pi=-0.0038 v=0.5721 H=0.198 auxCE=0.4115 KL=0.00274 EV=0.034 grad=0.18
-  action distribution: tiny_bert=6.2% distil_roberta=26.3% bert=0.5% roberta_plain=17.3% tke_bert=1.0% decide_toxic=32.7% decide_nontoxic=16.0%
-  val: acc=0.9330 f1=0.9323 macroF1=0.9330 reward=0.579 thr=1646 TP=296 FP=21 FN=22 TN=303
-PPO best epoch by validation reward: 2/10
+  epoch 1/10 batch 10/11: reward=47.7 acc=0.8281 calls=1.88 s1=1.26 s2=0.61 exit=0.445 esc=0.555 clsR=0.430 timeP=-0.243 H=0.653 KL=0.00659 EV=0.034 grad=0.15
+  epoch 1/10 batch 11/11: reward=3.2 acc=1.0000 calls=1.75 s1=1.25 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.198 H=0.547 KL=0.01001 EV=0.141 grad=0.76
+PPO epoch 1/10: reward=-60.61 acc=0.7333 calls=1.98 s1=1.31 s2=0.67 exit=0.479 esc=0.521 clsR=0.103 timeP=-0.268 loss=0.8688 pi=-0.0307 v=1.7724 H=0.795 auxCE=0.5295 KL=0.00823 EV=0.029 grad=0.59
+  action distribution: tiny_bert=16.4% distil_roberta=20.9% bert=6.0% roberta_plain=6.4% tke_bert=6.7% decide_toxic=25.6% decide_nontoxic=17.9%
+  val: acc=0.9299 f1=0.9300 macroF1=0.9299 reward=0.582 thr=1727 TP=299 FP=26 FN=19 TN=298
+  epoch 2/10 batch 10/11: reward=21.3 acc=0.7891 calls=1.68 s1=1.09 s2=0.59 exit=0.438 esc=0.562 clsR=0.309 timeP=-0.225 H=0.415 KL=0.00706 EV=0.088 grad=0.49
+  epoch 2/10 batch 11/11: reward=-0.6 acc=0.7500 calls=1.75 s1=1.00 s2=0.75 exit=0.250 esc=0.750 clsR=0.125 timeP=-0.268 H=0.500 KL=0.04644 EV=0.115 grad=0.82
+PPO epoch 2/10: reward=65.90 acc=0.8434 calls=1.70 s1=1.10 s2=0.60 exit=0.435 esc=0.565 clsR=0.477 timeP=-0.232 loss=0.6353 pi=-0.0197 v=1.2678 H=0.519 auxCE=0.4707 KL=0.00946 EV=0.055 grad=0.32
+  action distribution: tiny_bert=12.3% distil_roberta=21.4% bert=1.9% roberta_plain=6.4% tke_bert=10.0% decide_toxic=30.8% decide_nontoxic=17.2%
+  val: acc=0.9299 f1=0.9300 macroF1=0.9299 reward=0.583 thr=1741 TP=299 FP=26 FN=19 TN=298
+  epoch 3/10 batch 10/11: reward=70.2 acc=0.8477 calls=1.62 s1=1.02 s2=0.60 exit=0.418 esc=0.582 clsR=0.492 timeP=-0.218 H=0.401 KL=0.00763 EV=0.046 grad=0.15
+  epoch 3/10 batch 11/11: reward=3.6 acc=1.0000 calls=1.25 s1=1.00 s2=0.25 exit=0.750 esc=0.250 clsR=1.000 timeP=-0.103 H=0.361 KL=0.01460 EV=-0.588 grad=0.80
+PPO epoch 3/10: reward=78.01 acc=0.8754 calls=1.56 s1=1.03 s2=0.53 exit=0.489 esc=0.511 clsR=0.586 timeP=-0.201 loss=0.5398 pi=-0.0145 v=1.0673 H=0.428 auxCE=0.4204 KL=0.00752 EV=-0.004 grad=0.27
+  action distribution: tiny_bert=8.5% distil_roberta=25.3% bert=2.6% roberta_plain=8.3% tke_bert=6.0% decide_toxic=30.7% decide_nontoxic=18.5%
+  val: acc=0.9330 f1=0.9325 macroF1=0.9330 reward=0.591 thr=1736 TP=297 FP=22 FN=21 TN=302
+  epoch 4/10 batch 10/11: reward=125.5 acc=0.9102 calls=1.59 s1=1.02 s2=0.57 exit=0.438 esc=0.562 clsR=0.701 timeP=-0.211 H=0.311 KL=0.00393 EV=0.060 grad=0.08
+  epoch 4/10 batch 11/11: reward=0.6 acc=0.7500 calls=1.25 s1=1.00 s2=0.25 exit=0.750 esc=0.250 clsR=0.250 timeP=-0.103 H=0.381 KL=0.00952 EV=0.256 grad=1.50
+PPO epoch 4/10: reward=90.27 acc=0.8675 calls=1.55 s1=1.02 s2=0.53 exit=0.481 esc=0.519 clsR=0.568 timeP=-0.202 loss=0.5422 pi=-0.0146 v=1.0642 H=0.383 auxCE=0.4383 KL=0.00846 EV=0.076 grad=0.36
+  action distribution: tiny_bert=8.1% distil_roberta=25.2% bert=9.1% roberta_plain=2.3% tke_bert=5.8% decide_toxic=31.1% decide_nontoxic=18.4%
+  val: acc=0.9330 f1=0.9329 macroF1=0.9330 reward=0.588 thr=1703 TP=299 FP=24 FN=19 TN=300
+  epoch 5/10 batch 10/11: reward=81.1 acc=0.8555 calls=1.53 s1=1.00 s2=0.52 exit=0.508 esc=0.492 clsR=0.510 timeP=-0.193 H=0.335 KL=0.01688 EV=0.073 grad=0.20
+  epoch 5/10 batch 11/11: reward=3.0 acc=1.0000 calls=1.75 s1=1.00 s2=0.75 exit=0.250 esc=0.750 clsR=1.000 timeP=-0.257 H=0.307 KL=0.02302 EV=0.090 grad=0.41
+PPO epoch 5/10: reward=90.96 acc=0.8885 calls=1.57 s1=1.01 s2=0.56 exit=0.444 esc=0.556 clsR=0.627 timeP=-0.206 loss=0.4789 pi=-0.0141 v=0.9339 H=0.299 auxCE=0.4100 KL=0.01018 EV=0.056 grad=0.29
+  action distribution: tiny_bert=3.9% distil_roberta=28.4% bert=9.0% roberta_plain=2.4% tke_bert=6.6% decide_toxic=32.9% decide_nontoxic=16.9%
+  val: acc=0.9315 f1=0.9317 macroF1=0.9315 reward=0.582 thr=1678 TP=300 FP=26 FN=18 TN=298
+  epoch 6/10 batch 10/11: reward=111.0 acc=0.8906 calls=1.57 s1=1.00 s2=0.57 exit=0.445 esc=0.555 clsR=0.646 timeP=-0.213 H=0.389 KL=0.00448 EV=0.080 grad=0.10
+  epoch 6/10 batch 11/11: reward=-0.2 acc=0.7500 calls=1.50 s1=1.00 s2=0.50 exit=0.500 esc=0.500 clsR=0.125 timeP=-0.180 H=0.388 KL=0.01824 EV=-0.090 grad=0.58
+PPO epoch 6/10: reward=84.04 acc=0.8615 calls=1.56 s1=1.01 s2=0.55 exit=0.456 esc=0.544 clsR=0.536 timeP=-0.212 loss=0.5537 pi=-0.0110 v=1.0810 H=0.366 auxCE=0.4243 KL=0.00933 EV=0.036 grad=0.24
+  action distribution: tiny_bert=11.2% distil_roberta=21.4% bert=11.7% roberta_plain=2.4% tke_bert=3.6% decide_toxic=32.3% decide_nontoxic=17.4%
+  val: acc=0.9315 f1=0.9321 macroF1=0.9315 reward=0.579 thr=1643 TP=302 FP=28 FN=16 TN=296
+  epoch 7/10 batch 10/11: reward=111.8 acc=0.8945 calls=1.55 s1=1.00 s2=0.55 exit=0.453 esc=0.547 clsR=0.654 timeP=-0.218 H=0.412 KL=0.00723 EV=0.035 grad=0.12
+  epoch 7/10 batch 11/11: reward=3.1 acc=1.0000 calls=1.50 s1=1.00 s2=0.50 exit=0.500 esc=0.500 clsR=1.000 timeP=-0.213 H=0.399 KL=0.02972 EV=-0.868 grad=0.27
+PPO epoch 7/10: reward=94.38 acc=0.8974 calls=1.58 s1=1.01 s2=0.57 exit=0.440 esc=0.560 clsR=0.660 timeP=-0.221 loss=0.4428 pi=-0.0132 v=0.8723 H=0.415 auxCE=0.4064 KL=0.01033 EV=-0.037 grad=0.20
+  action distribution: tiny_bert=14.5% distil_roberta=17.7% bert=10.1% roberta_plain=5.5% tke_bert=2.5% decide_toxic=32.1% decide_nontoxic=17.7%
+  val: acc=0.9330 f1=0.9335 macroF1=0.9330 reward=0.586 thr=1663 TP=302 FP=27 FN=16 TN=297
+  epoch 8/10 batch 10/11: reward=94.4 acc=0.8750 calls=1.57 s1=1.01 s2=0.56 exit=0.449 esc=0.551 clsR=0.580 timeP=-0.211 H=0.358 KL=0.00871 EV=0.051 grad=0.09
+  epoch 8/10 batch 11/11: reward=3.0 acc=1.0000 calls=1.75 s1=1.00 s2=0.75 exit=0.250 esc=0.750 clsR=1.000 timeP=-0.260 H=0.415 KL=0.00525 EV=-2.658 grad=0.56
+PPO epoch 8/10: reward=91.71 acc=0.8931 calls=1.59 s1=1.01 s2=0.58 exit=0.425 esc=0.575 clsR=0.644 timeP=-0.219 loss=0.4593 pi=-0.0159 v=0.9046 H=0.402 auxCE=0.4297 KL=0.00941 EV=-0.190 grad=0.28
+  action distribution: tiny_bert=9.2% distil_roberta=22.7% bert=4.4% roberta_plain=6.0% tke_bert=8.0% decide_toxic=32.7% decide_nontoxic=17.1%
+  val: acc=0.9283 f1=0.9290 macroF1=0.9283 reward=0.569 thr=1647 TP=301 FP=29 FN=17 TN=295
+  epoch 9/10 batch 10/11: reward=76.3 acc=0.8555 calls=1.59 s1=1.00 s2=0.59 exit=0.414 esc=0.586 clsR=0.525 timeP=-0.227 H=0.398 KL=0.00885 EV=0.047 grad=0.37
+  epoch 9/10 batch 11/11: reward=2.8 acc=1.0000 calls=1.75 s1=1.00 s2=0.75 exit=0.250 esc=0.750 clsR=1.000 timeP=-0.291 H=0.430 KL=0.04685 EV=0.350 grad=0.52
+PPO epoch 9/10: reward=89.70 acc=0.8910 calls=1.58 s1=1.00 s2=0.58 exit=0.426 esc=0.574 clsR=0.640 timeP=-0.226 loss=0.4551 pi=-0.0108 v=0.8920 H=0.417 auxCE=0.4085 KL=0.01227 EV=0.085 grad=0.28
+  action distribution: tiny_bert=14.9% distil_roberta=17.0% bert=7.7% roberta_plain=4.0% tke_bert=6.6% decide_toxic=33.7% decide_nontoxic=16.2%
+  val: acc=0.9299 f1=0.9309 macroF1=0.9299 reward=0.577 thr=1655 TP=303 FP=30 FN=15 TN=294
+  epoch 10/10 batch 10/11: reward=99.2 acc=0.8789 calls=1.55 s1=1.00 s2=0.55 exit=0.457 esc=0.543 clsR=0.596 timeP=-0.208 H=0.359 KL=0.00582 EV=0.063 grad=0.23
+  epoch 10/10 batch 11/11: reward=3.5 acc=1.0000 calls=1.25 s1=1.00 s2=0.25 exit=0.750 esc=0.250 clsR=1.000 timeP=-0.114 H=0.328 KL=0.04680 EV=-0.059 grad=0.38
+PPO epoch 10/10: reward=83.08 acc=0.8846 calls=1.54 s1=1.00 s2=0.53 exit=0.469 esc=0.531 clsR=0.616 timeP=-0.212 loss=0.4832 pi=-0.0145 v=0.9533 H=0.389 auxCE=0.4051 KL=0.01518 EV=0.047 grad=0.22
+  action distribution: tiny_bert=14.6% distil_roberta=18.3% bert=4.6% roberta_plain=4.7% tke_bert=8.0% decide_toxic=31.3% decide_nontoxic=18.6%
+  val: acc=0.9283 f1=0.9290 macroF1=0.9283 reward=0.571 thr=1657 TP=301 FP=29 FN=17 TN=295
+PPO best epoch by validation reward: 3/10
