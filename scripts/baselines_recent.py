@@ -1,36 +1,46 @@
-"""近几年的三个级联基线（独立脚本，不改动主流程）。
+"""近几年的三条级联基线（独立脚本，完全不影响主实验）。
 
-本脚本只读 ``artifacts/scores/<split>.npz``，**不加载分类器、不重新推理、不重训**，
-因此对现有实验没有任何副作用；不想要了直接删掉本文件即可。
+只读 ``artifacts/scores/<split>.npz`` 里的冻结打分，不加载分类器、不重新推理、
+不重训；删掉本文件对现有实验没有任何影响。
 
-实现的三个基线（均在同样的 5 个冻结分类器上运行，输出 pred / 调用数 / 延迟）：
+三条基线都只采用原文的**决策算法**，全部不依赖任何生成式大模型：
 
-1. 熵阈值级联（Entropy-threshold cascade）
-   出处：UCCI: Calibrated Uncertainty for Cost-Optimal LLM Cascade Routing,
-         arXiv:2605.18796, 2026（该文把熵阈值作为对照方法之一）。
-   做法：已调用模型的融合概率 p̄ 若使二元熵低于阈值 h，就直接判定；否则继续调
-         下一个模型；第一阶段耗尽仍不确定则升级。h 在验证集上网格搜索。
+1. CADS (arXiv:2605.16401, 2026)
+   APS 共形预测集大小作为样本难度信号；Scout / Specialist / Oracle 三层调度；
+   用互补性 Comp(A,B) 与效率 eff 选出下一个专家；全局 + 类内混合加权融合；
+   退出阈值随“已用专家数”和“共识类历史难度”动态调整。
 
-2. 共形级联（Conformal Cascade）
-   出处：Conformal Cascade: Distribution-Free Accuracy Guarantees for
-         Multi-Tier LLM Inference, arXiv:2607.25018, 2026。
-   做法：用验证集按 (阶段, 调用个数) 校准非一致性分数 1-p(真实类) 的
-         ⌈(n+1)(1-α)⌉/n 分位 q̂；测试时若预测集坍缩为单标签则接受，否则继续/升级。
-         q̂ 由分位数给出，不需要手工阈值。
+2. Conformal Cascade (arXiv:2607.25018, 2026)
+   逐层独立校准非一致性分数 q̂；预测集坍缩为单标签即接受，否则 defer 到下一层。
+   按原文报 1-Kα 的逐层 union bound（K = 级联层数）。
 
-3. 学习型 deferral 策略（Online Cascade Learning 的简化版）
-   出处：Online Cascade Learning for Efficient Inference over Streams, ICML 2024。
-   做法：用验证集以模仿学习训练一个 3 类策略（继续调用 / 判有毒 / 判无毒），
-         特征与 PPOEnv.obs 完全一致（β + 阶段位 + 7 个不确定性统计量），
-         推理时在合法动作里取 argmax。用于回答“监督学习能否替代强化学习”。
+3. Online Cascade Learning (arXiv:2402.04513, ICML 2024)
+   级联 MDP：动作 = {0,1} ∪ {defer}，即时成本 = 预测损失 / μ·c_{i+1}；
+   每层一个 deferral 函数 f_i，按在线梯度更新（OGD，no-regret 的在线形式）。
 
-用法（在仓库根目录，先跑过 train_ppo 生成 scores）：
+设定迁移（论文里必须交代的三处，都不是算法弱化）：
+    * 原文的“层”是 LLM 或图像分类器，这里换成 5 个冻结的中文文本分类器，
+      级联顺序按实测单次延迟升序（成本递增），与原文按模型规模升序同构；
+    * 分类器全部冻结：Online Cascade Learning 只在线上更新 deferral 函数 f_i，
+      不更新分类器 m_i（原文会同时更新小模型，这一步与“分类器冻结”的设定冲突，
+      故不执行；f_i 的在线更新与 no-regret 性质完整保留）；
+    * 二分类下 APS 的累积分位数会顶到 1（真实类排第二时累积必为 1），预测集几乎
+      恒为双标签、级联无法早退。因此 CADS 仍按原文用 APS（其退出主要靠置信阈值），
+      而 Conformal Cascade 改用 split conformal 的标准 LAC 分数 1-p(真实类)。
+
+超参口径（不额外调参，只搜原文的主控件）：
+    CADS: ζ ∈ {0.10,0.20,0.30,0.40} × w ∈ {0.3,0.5,0.7}，其余取中性常数；
+    Conformal Cascade: α ∈ {0.01,0.02,0.05,0.10,0.20}；
+    Online Cascade Learning: μ ∈ {0.5,1,2,5,10}，lr=0.5，扫描 5 遍校准集。
+    全部在校准集（默认 ppo_dev）上选，测试集只评估一次。
+
+用法（仓库根目录，先跑过一次 train_ppo 生成打分缓存）：
     python scripts/baselines_recent.py
     python scripts/baselines_recent.py --calib_split ppo_dev --test_split test
-    python scripts/baselines_recent.py --epochs 300
+    python scripts/baselines_recent.py --out baselines_cascade.json
 
 输出：
-    终端打印对比表；另存 ``artifacts/reports/baselines_recent.json``（不动原有报告文件）。
+    终端打印对比表；另存 ``artifacts/reports/baselines_cascade.json``。
 """
 from __future__ import annotations
 
@@ -42,12 +52,10 @@ from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
-import torch
-import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ppo_cis.config import REPORT_DIR, SCORE_DIR, default_classifier_specs, stage_indices
+from ppo_cis.config import REPORT_DIR, SCORE_DIR
 from ppo_cis.utils import compute_metrics
 
 
@@ -64,12 +72,6 @@ def load_scores(split: str) -> Dict[str, np.ndarray]:
     return {k: data[k] for k in ("probs", "labels", "latencies")}
 
 
-def binary_entropy(p: np.ndarray) -> np.ndarray:
-    """二元熵，按 log2 归一化到 [0, 1]；p 越接近 0.5 熵越大。"""
-    q = np.clip(np.asarray(p, dtype=np.float64), 1e-6, 1.0 - 1e-6)
-    return -(q * np.log2(q) + (1.0 - q) * np.log2(1.0 - q))
-
-
 def metrics_of(preds: np.ndarray, labels: np.ndarray, latencies: np.ndarray,
                calls: np.ndarray) -> Dict[str, float]:
     """与 pipeline._metrics 同口径：分类指标 + 平均调用 + 平均延迟 + 吞吐。"""
@@ -80,385 +82,443 @@ def metrics_of(preds: np.ndarray, labels: np.ndarray, latencies: np.ndarray,
     return out
 
 
-def mean_of(probs_row: np.ndarray, cols: Sequence[int]) -> float:
-    """已调用模型的平均 p(toxic)；cols 为空时返回 0.5（中性）。"""
-    if not cols:
-        return 0.5
-    return float(np.mean(probs_row[list(cols)]))
+def latency_ascending(lat: np.ndarray) -> List[int]:
+    """级联顺序：按实测单次延迟升序，成本递增（等价于原文按模型规模升序）。"""
+    return [int(j) for j in np.argsort(np.asarray(lat, dtype=np.float64))]
 
 
-# ------------------------------------------------------- 基线 1：熵阈值 -----
+# ------------------------------------------------ 共形工具（两条基线共用） -----
 
-def run_entropy_cascade(probs: np.ndarray, lat: np.ndarray,
-                        s1: Sequence[int], s2: Sequence[int], h: float
-                        ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """熵阈值级联：融合概率的熵低于 h 就出口，否则继续调/升级。"""
-    n = probs.shape[0]
-    preds = np.zeros(n, dtype=int)
-    calls = np.zeros(n, dtype=int)
-    latency = np.zeros(n, dtype=float)
-
-    for i in range(n):
-        called_s1: List[int] = []
-        decided = False
-        # ---- 第一阶段：只允许“判无毒出口”，不确定就继续调小模型 ----
-        for j in s1:
-            called_s1.append(j)
-            calls[i] += 1
-            latency[i] += lat[j]
-            p = mean_of(probs[i], called_s1)
-            if binary_entropy(p) < h:
-                if p < 0.5:
-                    preds[i] = 0          # 高置信无毒 -> 出口
-                    decided = True
-                break                     # 高置信有毒 -> 立即升级，不再调剩余小模型
-        if decided:
-            continue
-
-        # ---- 第二阶段：熵低于 h 直接判定，否则继续调大模型 ----
-        called_s2: List[int] = []
-        for j in s2:
-            called_s2.append(j)
-            calls[i] += 1
-            latency[i] += lat[j]
-            p = mean_of(probs[i], called_s2)
-            if binary_entropy(p) < h:
-                preds[i] = int(p >= 0.5)
-                decided = True
-                break
-        if not decided:                   # 大模型用尽仍不确定：均值兜底
-            preds[i] = int(mean_of(probs[i], s2) >= 0.5)
-
-    return preds, calls, latency
+def two_class(q: float) -> np.ndarray:
+    """把单列 p(toxic) 还原成二分类概率向量 [p(non-toxic), p(toxic)]。"""
+    q = float(q)
+    return np.array([1.0 - q, q], dtype=np.float64)
 
 
-# --------------------------------------------------------- 基线 2：共形 -----
+def aps_score(p: np.ndarray, y: int) -> float:
+    """APS 非一致性分数：按概率降序累积到真实标签时的累积概率。"""
+    cum = 0.0
+    for j in np.argsort(-np.asarray(p, dtype=np.float64)):
+        cum += float(p[j])
+        if int(j) == int(y):
+            return cum
+    return cum
 
-def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
-    """split conformal 的分位数 ⌈(n+1)(1-α)⌉/n，取“偏保守”的经验分位。"""
+
+def aps_set(p: np.ndarray, qhat: float) -> List[int]:
+    """APS 预测集：按概率降序累加，累积概率达到 q̂ 时停止。"""
+    cum = 0.0
+    out: List[int] = []
+    for j in np.argsort(-np.asarray(p, dtype=np.float64)):
+        cum += float(p[j])
+        out.append(int(j))
+        if cum >= qhat:
+            break
+    return out
+
+
+def conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    """split conformal 的分位数 ⌈(n+1)(1-α)⌉/n，取偏保守的经验上分位。"""
     n = len(scores)
-    level = math.ceil((n + 1) * (1.0 - alpha)) / n
+    level = min(math.ceil((n + 1) * (1.0 - alpha)) / n, 1.0)
     idx = min(max(int(math.ceil(level * n)) - 1, 0), n - 1)
     return float(np.sort(scores)[idx])
 
 
-def calibrate_conformal(probs: np.ndarray, labels: np.ndarray,
-                        s1: Sequence[int], s2: Sequence[int], alpha: float
-                        ) -> Dict[Tuple[int, int], float]:
-    """按 (阶段, 已调用个数) 校准阈值；只用已调用模型的融合概率。"""
-    qhat: Dict[Tuple[int, int], float] = {}
-    for stage, cols in ((1, s1), (2, s2)):
-        for k in range(1, len(cols) + 1):
-            use = list(cols[:k])
-            fused = probs[:, use].mean(axis=1)
-            # 非一致性分数：真实标签上的 1-p，标签为 1 用 p，为 0 用 1-p
-            p_true = np.where(labels == 1, fused, 1.0 - fused)
-            qhat[(stage, k)] = _conformal_quantile(1.0 - p_true, alpha)
-    return qhat
+def lac_score(q: float, y: int) -> float:
+    """LAC 非一致性分数 1 - p(真实类)。
+
+    二分类下 APS 的累积分位数会顶到 1（真实类排第二时累积必为 1），
+    预测集几乎恒为双标签、级联无法早退，因此 Conformal Cascade 这里用
+    split conformal 的标准 LAC 分数，这也是二分类上的通行做法。
+    """
+    p_true = float(q) if int(y) == 1 else 1.0 - float(q)
+    return 1.0 - p_true
 
 
-def run_conformal_cascade(probs: np.ndarray, lat: np.ndarray,
-                          s1: Sequence[int], s2: Sequence[int],
-                          qhat: Dict[Tuple[int, int], float]
-                          ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """共形级联：预测集坍缩为单标签才接受，否则继续。"""
-    n = probs.shape[0]
+def lac_set(q: float, qhat: float) -> List[int]:
+    """LAC 预测集 {y : p(y) ≥ 1 - q̂}；q̂ ≥ 0.5 时才可能同时含两个标签。"""
+    out: List[int] = []
+    if (1.0 - float(q)) >= 1.0 - qhat:
+        out.append(0)
+    if float(q) >= 1.0 - qhat:
+        out.append(1)
+    return out
+
+
+# ------------------------------------------------------- 基线 1：CADS -----
+
+# 原文没有给出全部超参默认值，这里一律取中性值（不做额外调参），
+# 只在校准集上网格搜索论文的主控件 ζ 与互补性权重 w。
+CADS_GAMMA = 1.0        # 全局权重指数（1.0 = 不做放大）
+CADS_BETA = 1.0         # 类内权重指数（1.0 = 不做放大）
+CADS_EPS = 0.01         # 数值稳定项
+CADS_DELTA = 0.05       # 共识提升步长
+CADS_DELTA_MAX = 0.15   # 共识提升上限
+CADS_MIN_EXPERTS = 2    # 最少咨询专家数
+CADS_ALPHA_BASE = {1: 0.90, 2: 0.80}   # 预测集大小 -> 基础退出阈值
+CADS_ALPHA_TAIL = 0.70                 # 集大小 >= 3 时的基础阈值
+
+
+def cads_profile(probs: np.ndarray, labels: np.ndarray, lat: np.ndarray
+                 ) -> Dict[str, object]:
+    """在校准集上给每个专家建画像：准确率、成本、效率、互补性、类难度。"""
+    k = probs.shape[1]
+    pred = (probs >= 0.5).astype(int)
+
+    acc = {j: float(np.mean(pred[:, j] == labels)) for j in range(k)}
+    cost = {j: float(lat[j]) for j in range(k)}
+    # 效率用归一化成本，避免秒级数字把 eff 压到 1e3 量级、压倒互补性项
+    max_cost = max(float(np.max(lat)), 1e-9)
+    eff = {j: acc[j] / max(cost[j] / max_cost, 1e-9) for j in range(k)}
+
+    acc_cls = {}
+    for j in range(k):
+        for c in (0, 1):
+            m = labels == c
+            acc_cls[(j, c)] = float(np.mean(pred[m, j] == labels[m])) if m.any() else 0.5
+    # 类难度 d_c：该类上专家平均错误率，供阈值动态调整
+    diff_cls = {c: 1.0 - float(np.mean([acc_cls[(j, c)] for j in range(k)]))
+                for c in (0, 1)}
+
+    # 全局互补性 Comp(A,B) = P[ŷ_B = y | ŷ_A ≠ y]
+    comp = {}
+    for a in range(k):
+        wrong_a = pred[:, a] != labels
+        for b in range(k):
+            if a == b or not wrong_a.any():
+                comp[(a, b)] = 0.5
+            else:
+                comp[(a, b)] = float(np.mean(pred[wrong_a, b] == labels[wrong_a]))
+
+    return {"acc": acc, "cost": cost, "eff": eff, "acc_cls": acc_cls,
+            "diff": diff_cls, "comp": comp, "pred": pred}
+
+
+def calibrate_cads(probs: np.ndarray, labels: np.ndarray, zeta: float) -> float:
+    """融合预测集用的 q̂：在全体专家的平均概率上按 APS 校准。"""
+    fused = probs.mean(axis=1)
+    scores = np.array([aps_score(two_class(fused[i]), int(labels[i]))
+                       for i in range(len(labels))])
+    return conformal_quantile(scores, zeta)
+
+
+def run_cads(probs: np.ndarray, lat: np.ndarray, prof: Dict[str, object],
+             order: Sequence[int], qhat: float, w_comp: float
+             ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """CADS 推理：动态选专家 + 混合加权融合 + 动态退出阈值。"""
+    n, k = probs.shape
     preds = np.zeros(n, dtype=int)
     calls = np.zeros(n, dtype=int)
     latency = np.zeros(n, dtype=float)
+    acc = prof["acc"]
+    eff = prof["eff"]
+    acc_cls = prof["acc_cls"]
+    diff = prof["diff"]
+    comp = prof["comp"]
 
     for i in range(n):
-        decided = False
-        # ---- 第一阶段 ----
-        for k, j in enumerate(s1, start=1):
-            calls[i] += 1
-            latency[i] += lat[j]
-            p = float(probs[i, list(s1[:k])].mean())
-            q = qhat[(1, k)]
-            has1, has0 = (1.0 - p) <= q, p <= q       # 预测集成员
-            if has1 and not has0:                      # 只含“有毒”-> 升级
-                break
-            if has0 and not has1:                      # 只含“无毒”-> 出口
-                preds[i] = 0
-                decided = True
-                break
-        if decided:
-            continue
+        used: List[int] = []
+        prev = -1
+        ens = np.full(2, 0.5, dtype=np.float64)
 
-        # ---- 第二阶段 ----
-        for k, j in enumerate(s2, start=1):
+        while True:
+            if not used:                       # 第一个专家固定为最便宜的 Scout
+                nxt = order[0]
+            else:
+                cands = [j for j in order if j not in used]
+                if not cands:
+                    break
+                # Score(M1,M2) = w·Comp(M1,M2) + (1-w)·eff(M2)
+                nxt = max(cands, key=lambda j: w_comp * comp[(prev, j)]
+                          + (1.0 - w_comp) * eff[j])
+
+            used.append(nxt)
+            prev = nxt
             calls[i] += 1
-            latency[i] += lat[j]
-            p = float(probs[i, list(s2[:k])].mean())
-            q = qhat[(2, k)]
-            has1, has0 = (1.0 - p) <= q, p <= q
-            if has1 != has0:                           # 恰好坍缩成单标签
-                preds[i] = 1 if has1 else 0
-                decided = True
+            latency[i] += float(lat[nxt])
+
+            # 先用全局权重定共识类，再据此算类内权重
+            g = {j: acc[j] ** CADS_GAMMA for j in used}
+            g_sum = {c: sum(g[j] * float(probs[i, j]) for j in used) for c in (0, 1)}
+            c_star = int(g_sum[1] > g_sum[0])
+            lw = {j: (acc_cls[(j, c_star)] + CADS_EPS) ** CADS_BETA for j in used}
+            lw_sum = max(sum(lw.values()), 1e-9)
+
+            # 最终权重 = 0.6·全局 + 0.4·类内
+            ens = np.zeros(2, dtype=np.float64)
+            w_tot = 0.0
+            for j in used:
+                wj = 0.6 * g[j] + 0.4 * (lw[j] / lw_sum)
+                ens += wj * np.array([1.0 - float(probs[i, j]), float(probs[i, j])])
+                w_tot += wj
+            ens /= max(w_tot, 1e-9)
+
+            c_hat = int(np.argmax(ens))
+            size = len(aps_set(ens, qhat))
+            a_base = CADS_ALPHA_BASE.get(size, CADS_ALPHA_TAIL)
+            # 共识提升：已咨询专家越多，所需置信越低
+            a_boost = a_base - min(CADS_DELTA * (len(used) - 1), CADS_DELTA_MAX)
+            # 类难度调整：共识类历史上越难，阈值越高
+            a_final = min(a_boost + (diff[c_hat] - 0.5) * 0.1, 0.98)
+
+            if len(used) >= k:                 # 所有专家用尽，强制退出
                 break
-        if not decided:
-            preds[i] = int(float(probs[i, list(s2)].mean()) >= 0.5)
+            agree = (len(used) >= 2
+                     and (float(probs[i, used[-1]]) >= 0.5)
+                     == (float(probs[i, used[-2]]) >= 0.5))
+            if (len(used) >= CADS_MIN_EXPERTS
+                    and float(ens[c_hat]) >= a_final and agree):
+                break
+
+        preds[i] = int(np.argmax(ens))
 
     return preds, calls, latency
 
 
-# --------------------------------------------- 基线 3：学习型 deferral -----
+# -------------------------------------- 基线 2：Conformal Cascade（逐层） -----
 
-K_ACTIONS = 4          # 0=调用本阶段下一个模型, 1=升级(仅第一阶段), 2=判有毒, 3=判无毒
-CONTINUE, ESCALATE, TOXIC, NONTOXIC = 0, 1, 2, 3
-
-
-def state_vector(p_row: np.ndarray, used: np.ndarray, stage: int) -> np.ndarray:
-    """与 PPOEnv.obs 完全一致的 13 维状态：β(K) + 阶段位 + 7 个统计量。
-
-    未调用位置填 -1；统计量只算已调用模型，保证与 PPO 看到的信息严格相同。
-    """
-    p = np.where(used, p_row, -1.0)
-    cnt = float(used.sum())
-    safe = max(cnt, 1.0)
-
-    mean = float((np.clip(p, 0.0, None) * used).sum() / safe)
-    if cnt > 0:
-        max_p = float(np.clip(p[used].max(), 0.0, 1.0))
-        min_p = float(np.clip(p[used].min(), 0.0, 1.0))
-    else:
-        max_p = min_p = 0.0
-    rng = max(max_p - min_p, 0.0)
-    entropy = float(binary_entropy(p[used]).sum() / safe) if cnt > 0 else 0.0
-    if cnt >= 2:
-        vals = p[used]
-        diff = np.abs(vals[:, None] - vals[None, :])
-        n_pairs = cnt * (cnt - 1.0)
-        disagreement = float(diff.sum() / n_pairs)
-    else:
-        disagreement = 0.0
-    used_ratio = cnt / float(len(p))
-
-    return np.array([*p, 1.0 if stage == 2 else 0.0,
-                     mean, max_p, min_p, rng, entropy, disagreement, used_ratio],
-                    dtype=np.float32)
+def calibrate_cc(probs: np.ndarray, labels: np.ndarray, order: Sequence[int],
+                 alpha: float) -> Dict[int, float]:
+    """每个 tier 用自己模型的 LAC 分数独立校准 q̂（原文 per-tier 校准）。"""
+    qhat = {}
+    for tier, j in enumerate(order):
+        scores = np.array([lac_score(probs[i, j], int(labels[i]))
+                           for i in range(len(labels))])
+        qhat[tier] = conformal_quantile(scores, alpha)
+    return qhat
 
 
-def collect_imitation_data(probs: np.ndarray, labels: np.ndarray,
-                           s1: Sequence[int], s2: Sequence[int]
-                           ) -> Tuple[np.ndarray, np.ndarray]:
-    """按“最早能正确判定”的专家规则生成 (状态, 动作) 样本。
-
-    专家规则与真实环境的结构约束一致：第一阶段调用过模型后才能出口或升级，
-    第二阶段调用过模型后才能判毒/判无毒；升级后“本阶段调用数”重置为 0。
-    """
-    states: List[np.ndarray] = []
-    actions: List[int] = []
-    max_len = 2 * (len(s1) + len(s2)) + 2      # 防御性上限，避免死循环
-
-    for i in range(probs.shape[0]):
-        y = int(labels[i])
-        used = np.zeros(probs.shape[1], dtype=bool)
-        stage, called = 1, 0
-
-        for _ in range(max_len):
-            cols = s1 if stage == 1 else s2
-            uncalled = [j for j in cols if not used[j]]
-            sv = state_vector(probs[i], used, stage)
-
-            if called > 0:
-                if stage == 2:                 # 第二阶段：直接给出真实标签
-                    states.append(sv)
-                    actions.append(TOXIC if y == 1 else NONTOXIC)
-                    break
-                if y == 0:                     # 第一阶段：真无毒 -> 出口
-                    states.append(sv)
-                    actions.append(NONTOXIC)
-                    break
-                # 第一阶段且真有毒：尽早升级，交给大模型判
-                states.append(sv)
-                actions.append(ESCALATE)
-                stage, called = 2, 0
-                continue
-
-            if not uncalled:                   # 本阶段已无可调模型
-                states.append(sv)
-                if stage == 1:
-                    actions.append(ESCALATE)
-                    stage, called = 2, 0
-                    continue
-                actions.append(TOXIC if y == 1 else NONTOXIC)
-                break
-
-            states.append(sv)                  # 继续调本阶段的下一个模型
-            actions.append(CONTINUE)
-            used[uncalled[0]] = True
-            called += 1
-
-    return np.stack(states), np.asarray(actions, dtype=np.int64)
-
-
-class DeferralPolicy(nn.Module):
-    """3 类 deferral 策略：继续调用 / 判有毒 / 判无毒。"""
-
-    def __init__(self, in_dim: int, hidden: int = 32):
-        super().__init__()
-        self.net = nn.Sequential(nn.Linear(in_dim, hidden), nn.Tanh(),
-                                 nn.Linear(hidden, K_ACTIONS))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
-
-
-def train_imitation(states: np.ndarray, actions: np.ndarray, epochs: int,
-                    lr: float, seed: int) -> DeferralPolicy:
-    torch.manual_seed(seed)
-    policy = DeferralPolicy(states.shape[1])
-    opt = torch.optim.Adam(policy.parameters(), lr=lr)
-    x = torch.from_numpy(states)
-    y = torch.from_numpy(actions)
-    # 类不平衡（“继续”远多于判定）时用逆频率权重，避免策略一味继续调用
-    counts = np.bincount(actions, minlength=K_ACTIONS).astype(np.float64)
-    w = torch.tensor(np.where(counts > 0, counts.sum() / (K_ACTIONS * np.maximum(counts, 1)), 1.0),
-                     dtype=torch.float32)
-    loss_fn = nn.CrossEntropyLoss(weight=w)
-    for _ in range(epochs):
-        opt.zero_grad()
-        loss = loss_fn(policy(x), y)
-        loss.backward()
-        opt.step()
-    policy.eval()
-    return policy
-
-
-@torch.no_grad()
-def run_learned_policy(policy: DeferralPolicy, probs: np.ndarray, lat: np.ndarray,
-                       s1: Sequence[int], s2: Sequence[int]
-                       ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """按学到的策略逐样本执行；与 PPOEnv 一样用结构约束屏蔽非法动作。"""
+def run_cc(probs: np.ndarray, lat: np.ndarray, order: Sequence[int],
+           qhat: Dict[int, float]
+           ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """预测集坍缩为单标签即接受，否则 defer 到下一层；最后一层强制接受。"""
     n = probs.shape[0]
     preds = np.zeros(n, dtype=int)
     calls = np.zeros(n, dtype=int)
     latency = np.zeros(n, dtype=float)
-    max_len = 2 * (len(s1) + len(s2)) + 2
+    last = len(order) - 1
 
     for i in range(n):
-        used = np.zeros(probs.shape[1], dtype=bool)
-        stage, called = 1, 0
         decided = False
-
-        for _ in range(max_len):
-            cols = s1 if stage == 1 else s2
-            uncalled = [j for j in cols if not used[j]]
-            sv = torch.from_numpy(state_vector(probs[i], used, stage)).unsqueeze(0)
-            logits = policy(sv).squeeze(0).clone()
-            # 结构约束：没有可调模型 -> 不能继续；未调用过 -> 不能判定；
-            # 升级只在第一阶段且已调用过模型时合法；判有毒只在第二阶段合法
-            if not uncalled:
-                logits[CONTINUE] = -1e9
-            if stage != 1 or called == 0:
-                logits[ESCALATE] = -1e9
-            if stage == 1:
-                logits[TOXIC] = -1e9
-            if called == 0:
-                logits[TOXIC] = -1e9
-                logits[NONTOXIC] = -1e9
-            act = int(torch.argmax(logits).item())
-
-            if act == NONTOXIC:
-                preds[i] = 0
-                decided = True
-                break
-            if act == TOXIC:
-                preds[i] = 1
-                decided = True
-                break
-            if act == ESCALATE:
-                stage, called = 2, 0
-                continue
-            if not uncalled:                 # 兜底：本阶段调完只能升级
-                stage, called = 2, 0
-                continue
-            used[uncalled[0]] = True
+        for tier, j in enumerate(order):
             calls[i] += 1
-            latency[i] += lat[uncalled[0]]
-            called += 1
-
+            latency[i] += float(lat[j])
+            p = probs[i, j]
+            cand = lac_set(p, qhat[tier])
+            if len(cand) == 1:                 # 坍缩为单标签 -> 接受
+                preds[i] = cand[0]
+                decided = True
+                break
         if not decided:
-            preds[i] = int(float(probs[i, list(s2 if stage == 2 else s1)].mean()) >= 0.5)
+            # 最后一层仍未坍缩：accepting tier 强制接受概率更大的一侧
+            # （原文的接受层总要给出答案；这里不做任何均值兜底）
+            preds[i] = int(float(probs[i, order[last]]) >= 0.5)
+
+    return preds, calls, latency
+
+
+# --------------------------- 基线 3：Online Cascade Learning（在线 deferral） -----
+
+class OnlineGate:
+    """每层一个线性 deferral 函数 f_i(q) = σ(w_i·φ(q))，在线梯度更新。
+
+    对应原文 π(s_i, defer) = f_i(m_i(x))：f_i 只看当前层模型的输出，
+    φ(q) = [1, q, q(1-q)]，q 为当前层的 p(toxic)。
+
+    决策规则直接来自 MDP 的即时成本：exit 的期望损失是 P(判错)，
+    defer 的代价是 μ·c_{i+1}，因此
+        defer  ⇔  f_i(q) > μ·c_{i+1}
+    而不是常见的 0.5 阈值（0.5 会让错误率低于 50% 的层永不 defer）。
+    """
+
+    def __init__(self, n_tiers: int, lr: float, mu: float,
+                 norm_cost: np.ndarray, order: Sequence[int]):
+        self.w = np.zeros((n_tiers, 3), dtype=np.float64)
+        self.lr = float(lr)
+        # 每层的 defer 成本阈值；最后一层不允许 defer
+        self.thresh = {tier: float(mu) * float(norm_cost[order[tier + 1]])
+                       for tier in range(n_tiers - 1)}
+
+    @staticmethod
+    def feats(q: float) -> np.ndarray:
+        q = float(min(max(q, 1e-6), 1.0 - 1e-6))
+        return np.array([1.0, q, q * (1.0 - q)], dtype=np.float64)
+
+    def prob(self, tier: int, q: float) -> float:
+        z = float(self.w[tier] @ self.feats(q))
+        z = min(max(z, -30.0), 30.0)           # 防溢出
+        return 1.0 / (1.0 + math.exp(-z))
+
+    def update(self, tier: int, q: float, target: float) -> None:
+        # logistic 损失的在线梯度：(σ(z) - target)·φ(q)
+        self.w[tier] -= self.lr * (self.prob(tier, q) - target) * self.feats(q)
+
+
+def train_online(probs: np.ndarray, labels: np.ndarray, lat: np.ndarray,
+                 order: Sequence[int], mu: float, lr: float, epochs: int,
+                 seed: int = 0) -> OnlineGate:
+    """按数据流在线训练 deferral 函数。
+
+    即时成本与原文 MDP 一致：exit 的损失为 0（判对）/ 1（判错），
+    defer 的代价为 μ·c_{i+1}（用归一化延迟表示单位成本）。
+    因此单步最优决策为 defer ⇔ P(判错 | q) > μ·c_{i+1}。
+
+    训练时按当前策略**采样** defer/exit（原文的 stochastic policy），
+    否则贪心执行会自我强化成“永远在第一层出口”，后面几层永远拿不到梯度。
+    """
+    n_tiers = len(order)
+    norm = np.asarray(lat, dtype=np.float64) / max(float(np.sum(lat)), 1e-9)
+    gate = OnlineGate(n_tiers, lr, mu, norm, order)
+    rng = np.random.default_rng(seed)
+
+    for _ in range(epochs):
+        for i in range(len(labels)):
+            y = int(labels[i])
+            for tier, j in enumerate(order):
+                if tier == n_tiers - 1:        # 最后一层不允许 defer
+                    break
+                q = float(probs[i, j])
+                correct = (int(q >= 0.5) == y)
+                target = 0.0 if correct else 1.0   # 模仿“该不该在此处判错”
+                gate.update(tier, q, target)
+                # 采样是否 defer：以 f_i(q)/阈值 为概率，保证探索
+                p_def = gate.prob(tier, q) / max(gate.thresh[tier], 1e-9)
+                if rng.random() >= min(max(p_def, 0.0), 1.0):
+                    break
+    return gate
+
+
+def run_online(gate: OnlineGate, probs: np.ndarray, lat: np.ndarray,
+               order: Sequence[int]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """用学到的 deferral 函数贪心执行级联。"""
+    n = probs.shape[0]
+    preds = np.zeros(n, dtype=int)
+    calls = np.zeros(n, dtype=int)
+    latency = np.zeros(n, dtype=float)
+    last = len(order) - 1
+
+    for i in range(n):
+        for tier, j in enumerate(order):
+            calls[i] += 1
+            latency[i] += float(lat[j])
+            # defer ⇔ f_i(q) > μ·c_{i+1}；最后一层强制出口
+            if tier == last or gate.prob(tier, float(probs[i, j])) <= gate.thresh[tier]:
+                preds[i] = int(probs[i, j] >= 0.5)
+                break
 
     return preds, calls, latency
 
 
 # ------------------------------------------------------------- 主流程 -----
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="近几年级联基线（只读打分缓存）")
-    parser.add_argument("--calib_split", default="ppo_dev",
-                        help="用于搜阈值/校准/训练策略的 split（默认 ppo_dev）")
-    parser.add_argument("--test_split", default="test", help="评估用 split（默认 test）")
-    parser.add_argument("--epochs", type=int, default=300, help="模仿学习训练轮数")
-    parser.add_argument("--lr", type=float, default=1e-2)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--out", default="baselines_recent.json")
-    args = parser.parse_args()
+def pick_best(keys: List[Tuple[float, float]]) -> int:
+    """按 (macro_f1, -avg_classifiers) 选最优配置，返回下标。"""
+    best_i, best_key = 0, None
+    for i, key in enumerate(keys):
+        if best_key is None or key > best_key:
+            best_i, best_key = i, key
+    return best_i
 
-    specs = default_classifier_specs()
-    s1, s2 = stage_indices(specs)
-    print(f"Stage 1 列号: {s1}  Stage 2 列号: {s2}")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="近几年的三条级联基线（只读打分缓存）")
+    parser.add_argument("--calib_split", default="ppo_dev",
+                        help="用于校准 / 在线训练的 split（默认 ppo_dev）")
+    parser.add_argument("--test_split", default="test", help="评估用 split（默认 test）")
+    parser.add_argument("--online_epochs", type=int, default=5,
+                        help="在线学习把校准集扫描几遍（模拟数据流长度）")
+    parser.add_argument("--online_lr", type=float, default=0.5,
+                        help="在线梯度步长")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="在线学习采样随机种子")
+    parser.add_argument("--out", default="baselines_cascade.json")
+    args = parser.parse_args()
 
     calib = load_scores(args.calib_split)
     test = load_scores(args.test_split)
+    order = latency_ascending(test["latencies"])
+    print(f"级联顺序（按延迟升序）: {order}")
     print(f"校准集 {args.calib_split}: {len(calib['labels'])} 条；"
           f"测试集 {args.test_split}: {len(test['labels'])} 条")
 
-    probs_c, labels_c = calib["probs"], calib["labels"]
+    probs_c, labels_c, lat_c = calib["probs"], calib["labels"], calib["latencies"]
     probs_t, labels_t, lat_t = test["probs"], test["labels"], test["latencies"]
 
     results: Dict[str, Dict[str, float]] = {}
     chosen: Dict[str, float] = {}
 
-    # ---- 基线 1：熵阈值（在验证集上搜 h，F1 优先、调用数少者次之）----
-    best = None
-    for h in np.arange(0.10, 0.96, 0.05):
-        preds, calls, latency = run_entropy_cascade(probs_c, calib["latencies"], s1, s2, float(h))
-        m = metrics_of(preds, labels_c, latency, calls)
-        key = (m["macro_f1"], -m["avg_classifiers"])
-        if best is None or key > best[0]:
-            best = (key, float(h))
-    chosen["entropy_h"] = best[1]
-    preds, calls, latency = run_entropy_cascade(probs_t, lat_t, s1, s2, best[1])
-    results["entropy_cascade"] = metrics_of(preds, labels_t, latency, calls)
+    # ---------------- 基线 1：CADS ----------------
+    prof = cads_profile(probs_c, labels_c, lat_c)
+    grid, summary = [], []
+    for zeta in (0.10, 0.20, 0.30, 0.40):
+        qhat_cads = calibrate_cads(probs_c, labels_c, zeta)
+        for w_comp in (0.3, 0.5, 0.7):
+            p, c, t = run_cads(probs_c, lat_c, prof, order, qhat_cads, w_comp)
+            m = metrics_of(p, labels_c, t, c)
+            grid.append((zeta, w_comp))
+            summary.append(m)
+    bi = pick_best([(m["macro_f1"], -m["avg_classifiers"]) for m in summary])
+    chosen["cads_zeta"], chosen["cads_w"] = grid[bi]
+    print(f"  CADS 校准集最优: zeta={grid[bi][0]}, w={grid[bi][1]}, "
+          f"MacF1={summary[bi]['macro_f1']:.4f}")
+    # 画像与 q̂ 全部来自校准集，绝不能用测试标签重建（否则是数据泄漏）；
+    # latencies 是模型级常数，两个 split 取值相同，成本项无需重算。
+    qhat_cads = calibrate_cads(probs_c, labels_c, grid[bi][0])
+    p, c, t = run_cads(probs_t, lat_t, prof, order, qhat_cads, grid[bi][1])
+    results["cads"] = metrics_of(p, labels_t, t, c)
 
-    # ---- 基线 2：共形级联（在验证集上选 α）----
-    best = None
-    for alpha in (0.02, 0.05, 0.10, 0.15, 0.20, 0.30):
-        qhat = calibrate_conformal(probs_c, labels_c, s1, s2, alpha)
-        preds, calls, latency = run_conformal_cascade(probs_c, calib["latencies"], s1, s2, qhat)
-        m = metrics_of(preds, labels_c, latency, calls)
-        key = (m["macro_f1"], -m["avg_classifiers"])
-        if best is None or key > best[0]:
-            best = (key, alpha)
-    chosen["conformal_alpha"] = float(best[1])
-    qhat = calibrate_conformal(probs_c, labels_c, s1, s2, best[1])
-    preds, calls, latency = run_conformal_cascade(probs_t, lat_t, s1, s2, qhat)
-    results["conformal_cascade"] = metrics_of(preds, labels_t, latency, calls)
+    # ---------------- 基线 2：Conformal Cascade ----------------
+    grid2, summary2 = [], []
+    for alpha in (0.01, 0.02, 0.05, 0.10, 0.20):
+        qhat_cc = calibrate_cc(probs_c, labels_c, order, alpha)
+        p, c, t = run_cc(probs_c, lat_c, order, qhat_cc)
+        m = metrics_of(p, labels_c, t, c)
+        grid2.append(alpha)
+        summary2.append(m)
+    bi2 = pick_best([(m["macro_f1"], -m["avg_classifiers"]) for m in summary2])
+    chosen["conformal_alpha"] = float(grid2[bi2])
+    print(f"  Conformal Cascade 校准集最优: alpha={grid2[bi2]}, "
+          f"MacF1={summary2[bi2]['macro_f1']:.4f}（保证 1-Kα={1.0 - 5 * grid2[bi2]:.2f}）")
+    qhat_cc = calibrate_cc(probs_c, labels_c, order, grid2[bi2])
+    p, c, t = run_cc(probs_t, lat_t, order, qhat_cc)
+    results["conformal_cascade"] = metrics_of(p, labels_t, t, c)
 
-    # ---- 基线 3：学习型 deferral（模仿学习，验证集训练、测试集评估）----
-    states, actions = collect_imitation_data(probs_c, labels_c, s1, s2)
-    policy = train_imitation(states, actions, args.epochs, args.lr, args.seed)
-    preds, calls, latency = run_learned_policy(policy, probs_t, lat_t, s1, s2)
-    results["learned_deferral"] = metrics_of(preds, labels_t, latency, calls)
-    chosen["imitation_samples"] = float(len(actions))
+    # ---------------- 基线 3：Online Cascade Learning ----------------
+    grid3, summary3 = [], []
+    for mu in (0.5, 1.0, 2.0, 5.0, 10.0):
+        gate = train_online(probs_c, labels_c, lat_c, order, mu,
+                            args.online_lr, args.online_epochs, seed=args.seed)
+        p, c, t = run_online(gate, probs_c, lat_c, order)
+        m = metrics_of(p, labels_c, t, c)
+        grid3.append(mu)
+        summary3.append(m)
+    bi3 = pick_best([(m["macro_f1"], -m["avg_classifiers"]) for m in summary3])
+    chosen["online_mu"] = float(grid3[bi3])
+    print(f"  Online Cascade Learning 校准集最优: mu={grid3[bi3]}, "
+          f"MacF1={summary3[bi3]['macro_f1']:.4f}")
+    # 用选定的 μ 在完整校准集上重新跑一遍在线训练，再在测试集评估
+    gate = train_online(probs_c, labels_c, lat_c, order, grid3[bi3],
+                        args.online_lr, args.online_epochs, seed=args.seed)
+    p, c, t = run_online(gate, probs_t, lat_t, order)
+    results["online_cascade"] = metrics_of(p, labels_t, t, c)
 
-    # ---- 打印 ----
-    header = (f"{'Method':<22s}{'Acc':>8s}{'MacF1':>8s}{'OffF1':>8s}"
+    # ---------------- 打印 ----------------
+    header = (f"{'Method':<24s}{'Acc':>8s}{'MacF1':>8s}{'OffF1':>8s}"
               f"{'NonF1':>8s}{'Calls':>7s}{'Lat(ms)':>10s}{'Thr':>9s}")
     print("\n" + header)
     print("-" * len(header))
     for name, m in results.items():
-        print(f"{name:<22s}{m.get('accuracy', 0):>8.4f}{m.get('macro_f1', 0):>8.4f}"
+        print(f"{name:<24s}{m.get('accuracy', 0):>8.4f}{m.get('macro_f1', 0):>8.4f}"
               f"{m.get('f1', 0):>8.4f}{m.get('non_f1', 0):>8.4f}"
               f"{m.get('avg_classifiers', 0):>7.2f}{m.get('avg_latency_ms', 0):>10.2f}"
               f"{m.get('throughput', 0):>9.1f}")
 
     payload = {"config": {"calib_split": args.calib_split, "test_split": args.test_split,
-                          "imitation_epochs": args.epochs, "seed": args.seed},
+                          "online_epochs": args.online_epochs,
+                          "online_lr": args.online_lr,
+                          "seed": args.seed,
+                          "cascade_order": order},
                "chosen": chosen, "results": results}
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = REPORT_DIR / args.out
