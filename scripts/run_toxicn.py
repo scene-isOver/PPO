@@ -57,9 +57,13 @@ ARTIFACT_BASE = ROOT / "ppo_cis" / "artifacts_toxicn"
 ARTIFACT_CACHE = ARTIFACT_BASE / "cache"
 
 
-def artifact_root(seed: int) -> Path:
-    """每个随机种子一个独立产物目录，多次运行互不覆盖。"""
-    return ARTIFACT_BASE / f"seed{seed}"
+def artifact_root(seed: int, tag: Optional[str] = None) -> Path:
+    """每个随机种子一个独立产物目录，多次运行互不覆盖。
+
+    给了 ``tag`` 时直接用该名字作为目录名，便于在不动 seed（即不动数据切分、
+    不重训分类器）的前提下对比 PPO 超参：先把已有目录复制成新名字再跑。
+    """
+    return ARTIFACT_BASE / (tag if tag else f"seed{seed}")
 
 # 自动识别列名时的候选，全部按小写比较，顺序即优先级
 TEXT_CANDIDATES = ("content", "text", "comment", "sentence", "文本", "内容", "评论", "句子")
@@ -237,15 +241,15 @@ def prepare(args) -> Tuple[Path, Path]:
     return train_json, test_json
 
 
-def isolate_artifacts(seed: int) -> None:
-    """把产物目录整体重定向到 artifacts_toxicn/seed{N}，保护原有 COLD 实验产物。"""
+def isolate_artifacts(seed: int, tag: Optional[str] = None) -> None:
+    """把产物目录整体重定向到 artifacts_toxicn/<tag 或 seed{N}>，保护原有产物。"""
     import ppo_cis.config as config
     import ppo_cis.data as data_mod
     import ppo_cis.pipeline as pipeline
     import ppo_cis.train_classifiers as train_cls
     import ppo_cis.train_ppo as train_ppo
 
-    root = artifact_root(seed)
+    root = artifact_root(seed, tag)
 
     def target(name: str) -> Path:
         # 分词缓存与随机种子无关（文件名含数据指纹），各 seed 共用一份，避免重复分词
@@ -272,9 +276,10 @@ def isolate_artifacts(seed: int) -> None:
 
 
 def run_trainers(stage: str, train_json: Path, test_json: Path, device: str,
-                 seed: int) -> None:
+                 seed: int, tag: Optional[str] = None,
+                 ppo_extra: Optional[List[str]] = None) -> None:
     """按 stage 调用原有训练入口，只通过 sys.argv 传参，不修改任何函数。"""
-    isolate_artifacts(seed)
+    isolate_artifacts(seed, tag)
 
     if stage in ("classifiers", "all"):
         import ppo_cis.train_classifiers as train_cls
@@ -289,12 +294,15 @@ def run_trainers(stage: str, train_json: Path, test_json: Path, device: str,
     if stage in ("ppo", "all"):
         import ppo_cis.train_ppo as train_ppo
         print("\n===== 训练 PPO-CIS =====")
-        sys.argv = ["train_ppo",
-                    "--train_json", str(train_json),
-                    "--test_json", str(test_json),
-                    "--device", device,
-                    "--ppo_device", "cpu",
-                    "--seed", str(seed)]
+        argv = ["train_ppo",
+                "--train_json", str(train_json),
+                "--test_json", str(test_json),
+                "--device", device,
+                "--ppo_device", "cpu",
+                "--seed", str(seed)]
+        if ppo_extra:
+            argv += ppo_extra
+        sys.argv = argv
         train_ppo.main()
 
 
@@ -324,7 +332,29 @@ def main() -> None:
     parser.add_argument("--seed", default=42, type=int,
                         help="同时控制数据切分、分类器训练与 PPO；"
                              "产物写入 artifacts_toxicn/seed{seed}/，不同种子互不覆盖")
+    parser.add_argument("--tag", default=None,
+                        help="自定义产物子目录名。配合先复制已有目录，可在不动切分与"
+                             "分类器的前提下单独调 PPO 超参")
+    parser.add_argument("--ppo_epochs", default=None, type=int,
+                        help="透传给 train_ppo 的 --epochs（默认沿用其 10）")
+    parser.add_argument("--ppo_batch_size", default=None, type=int,
+                        help="透传给 train_ppo 的 --batch_size（默认 256）")
+    parser.add_argument("--time_theta", default=None, type=float,
+                        help="透传给 train_ppo 的 --time_theta（默认 0.5）")
+    parser.add_argument("--val_metric", default=None,
+                        help="透传给 train_ppo 的 --val_metric（默认 reward）")
     args = parser.parse_args()
+
+    # 需要透传给 PPO 的超参，拼成命令行片段
+    ppo_extra: List[str] = []
+    if args.ppo_epochs is not None:
+        ppo_extra += ["--epochs", str(args.ppo_epochs)]
+    if args.ppo_batch_size is not None:
+        ppo_extra += ["--batch_size", str(args.ppo_batch_size)]
+    if args.time_theta is not None:
+        ppo_extra += ["--time_theta", str(args.time_theta)]
+    if args.val_metric:
+        ppo_extra += ["--val_metric", args.val_metric]
 
     # 输入必须二选一：现成划分的 JSON，或需要自行切分的 CSV
     if not args.train_csv and not args.train_json:
@@ -368,7 +398,8 @@ def main() -> None:
             print("\n下一步：加 --stage classifiers 训练分类器，或 --stage all 跑全流程。")
             return
 
-    run_trainers(args.stage, train_json, test_json, args.device, args.seed)
+    run_trainers(args.stage, train_json, test_json, args.device, args.seed,
+                 tag=args.tag, ppo_extra=ppo_extra)
 
 
 if __name__ == "__main__":
