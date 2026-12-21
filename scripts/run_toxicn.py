@@ -275,11 +275,42 @@ def isolate_artifacts(seed: int, tag: Optional[str] = None) -> None:
     print(f"\n产物目录已隔离到：{root}")
 
 
+def patch_data_ratio(ppo_ratio: Optional[float],
+                     val_ratio: Optional[float]) -> None:
+    """覆盖 DataConfig 的切分比例。
+
+    DataConfig 是 dataclass，``__init__`` 的默认值在类定义时就已固化，
+    直接改类属性不会生效，所以这里包装 ``__init__`` 注入默认值。
+    调大 ``ppo_ratio`` 会让 clf_train 变小，必须重训分类器，否则有数据泄漏。
+    """
+    if ppo_ratio is None and val_ratio is None:
+        return
+    import functools
+    import ppo_cis.config as config
+
+    original = config.DataConfig.__init__
+
+    @functools.wraps(original)
+    def patched(self, *args, **kwargs):
+        if ppo_ratio is not None:
+            kwargs.setdefault("ppo_ratio", ppo_ratio)
+        if val_ratio is not None:
+            kwargs.setdefault("val_ratio", val_ratio)
+        original(self, *args, **kwargs)
+
+    config.DataConfig.__init__ = patched
+    print("  [patch] 数据切分比例: ppo_ratio={} val_ratio={}".format(
+        ppo_ratio, val_ratio))
+
+
 def run_trainers(stage: str, train_json: Path, test_json: Path, device: str,
                  seed: int, tag: Optional[str] = None,
-                 ppo_extra: Optional[List[str]] = None) -> None:
+                 ppo_extra: Optional[List[str]] = None,
+                 ppo_ratio: Optional[float] = None,
+                 val_ratio: Optional[float] = None) -> None:
     """按 stage 调用原有训练入口，只通过 sys.argv 传参，不修改任何函数。"""
     isolate_artifacts(seed, tag)
+    patch_data_ratio(ppo_ratio, val_ratio)
 
     if stage in ("classifiers", "all"):
         import ppo_cis.train_classifiers as train_cls
@@ -343,6 +374,11 @@ def main() -> None:
                         help="透传给 train_ppo 的 --time_theta（默认 0.5）")
     parser.add_argument("--val_metric", default=None,
                         help="透传给 train_ppo 的 --val_metric（默认 reward）")
+    parser.add_argument("--ppo_ratio", default=None, type=float,
+                        help="从 train.json 划给 PPO 的比例（原代码默认 0.10）；"
+                             "调大后 clf_train 变小，必须重训分类器")
+    parser.add_argument("--val_ratio", default=None, type=float,
+                        help="从 train.json 划给分类器验证集的比例（默认 0.10）")
     args = parser.parse_args()
 
     # 需要透传给 PPO 的超参，拼成命令行片段
@@ -399,7 +435,8 @@ def main() -> None:
             return
 
     run_trainers(args.stage, train_json, test_json, args.device, args.seed,
-                 tag=args.tag, ppo_extra=ppo_extra)
+                 tag=args.tag, ppo_extra=ppo_extra,
+                 ppo_ratio=args.ppo_ratio, val_ratio=args.val_ratio)
 
 
 if __name__ == "__main__":
