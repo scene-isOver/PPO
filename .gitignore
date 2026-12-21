@@ -10,3 +10,17 @@ ppo_cis/artifacts/cache/
 ppo_cis/artifacts/classifiers/
 ppo_cis/artifacts/scores/
 ppo_cis/artifacts/ppo/
+
+ppo_cis/artifacts_toxicn/cache/
+
+ppo_cis/artifacts_toxicn/seed0/classifiers/
+ppo_cis/artifacts_toxicn/seed0/scores/
+ppo_cis/artifacts_toxicn/seed0/ppo/
+
+ppo_cis/artifacts_toxicn/seed1/classifiers/
+ppo_cis/artifacts_toxicn/seed1/scores/
+ppo_cis/artifacts_toxicn/seed1/ppo/
+
+ppo_cis/artifacts_toxicn/seed42/classifiers/
+ppo_cis/artifacts_toxicn/seed42/scores/
+ppo_cis/artifacts_toxicn/seed42/ppo/
