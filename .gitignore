@@ -24,3 +24,8 @@ ppo_cis/artifacts_toxicn/seed1/ppo/
 ppo_cis/artifacts_toxicn/seed42/classifier/
 ppo_cis/artifacts_toxicn/seed42/score/
 ppo_cis/artifacts_toxicn/seed42/ppo/
+
+ppo_cis_diverse/artifacts/cache/
+ppo_cis_diverse/artifacts/classifiers/
+ppo_cis_diverse/artifacts/scores/
+ppo_cis_diverse/artifacts/ppo/
